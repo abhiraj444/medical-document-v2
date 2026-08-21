@@ -229,27 +229,25 @@ export async function POST(req: NextRequest) {
       };
 
       try {
-        let res = await fetch(endpoint, {
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers,
           body: JSON.stringify(payload),
         });
 
-        // If 400 error occurs (e.g. "messages[0].content must be a string" for text-only models)
-        if (!res.ok && res.status === 400 && contentParts.length > 1) {
-          const errText = await res.text();
+        if (!res.ok) {
+          const errText = await res.text().catch(() => 'Unknown error');
           const errLower = errText.toLowerCase();
 
-          if (
-            errLower.includes('must be a string') ||
-            errLower.includes('should be a string') ||
-            errLower.includes('only text') ||
-            errLower.includes('does not support image') ||
-            errLower.includes('vision')
-          ) {
-            // Attempt 1: If on Groq, auto-switch to Groq's dedicated vision model
-            if (isGroqEndpoint && config.customModel !== 'qwen/qwen3.6-27b') {
-              console.warn('Groq model rejected image parts, auto-retrying with vision model qwen/qwen3.6-27b...');
+          // If the model rejected image parts (e.g. text-only model, payload size, or vision unsupported)
+          if (contentParts.length > 1) {
+            // Attempt 1: If on Groq with a non-vision model, retry once with Groq vision model
+            if (
+              isGroqEndpoint &&
+              !config.customModel?.toLowerCase().includes('qwen') &&
+              !config.customModel?.toLowerCase().includes('vision')
+            ) {
+              console.warn('Groq model rejected image parts, retrying with vision model qwen/qwen3.6-27b...');
               const groqVisionPayload = {
                 ...payload,
                 model: 'qwen/qwen3.6-27b',
@@ -265,14 +263,14 @@ export async function POST(req: NextRequest) {
               }
             }
 
-            // Attempt 2: Auto-fallback to plain string content for text-only endpoints
-            console.warn('Custom endpoint requires string content, retrying with text prompt...');
+            // Attempt 2: Fallback to string prompt for text-only or overloaded endpoints
+            console.warn('Custom endpoint rejected multimodal payload, retrying with text prompt...');
             const stringPayload = {
               ...payload,
               messages: [
                 {
                   role: 'user',
-                  content: `${augmentedPrompt}\n\n[Note: ${images.length} document image page(s) were attached to this case. Extract and synthesize all available clinical findings and parameters.]`,
+                  content: `${augmentedPrompt}\n\n[Note: ${images.length} document page(s) were attached to this case. Synthesize all available clinical notes and parameters.]`,
                 },
               ],
             };
@@ -286,10 +284,7 @@ export async function POST(req: NextRequest) {
               return NextResponse.json({ text: data.choices?.[0]?.message?.content || '' });
             }
           }
-        }
 
-        if (!res.ok) {
-          const errText = await res.text();
           let parsedMsg = errText;
           try {
             const errJson = JSON.parse(errText);
@@ -299,10 +294,15 @@ export async function POST(req: NextRequest) {
           }
 
           // Provide helpful guidance for common custom provider errors
-          const errLower = parsedMsg.toLowerCase();
           let userHint = '';
-          if (errLower.includes('does not support image') || errLower.includes('only text') || errLower.includes('vision')) {
-            userHint = ' Tip: This model may not support image inputs. Try switching to a vision-capable model (e.g. qwen/qwen3.6-27b for Groq, gpt-4o for OpenAI).';
+          if (
+            errLower.includes('does not support image') ||
+            errLower.includes('only text') ||
+            errLower.includes('vision') ||
+            errLower.includes('must be a string')
+          ) {
+            userHint =
+              ' Tip: This model may not support image inputs. Try switching to a vision-capable model (e.g. qwen/qwen3.6-27b for Groq, gpt-4o for OpenAI).';
           }
 
           return NextResponse.json(
