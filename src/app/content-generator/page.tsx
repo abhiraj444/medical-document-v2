@@ -22,7 +22,8 @@ import {
   BookOpen,
   AlertCircle,
   AlertTriangle,
-  RotateCcw
+  RotateCcw,
+  Upload
 } from 'lucide-react';
 import { SlideEditor } from '@/components/SlideEditor';
 import type { Slide } from '@/types';
@@ -49,6 +50,7 @@ function ContentGeneratorContent() {
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [topic, setTopic] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isAskingFollowUp, setIsAskingFollowUp] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -200,9 +202,8 @@ function ContentGeneratorContent() {
     }
   }, [searchParams, user, isConfigured, aiConfig, router, toast, topic, language, audienceMode]);
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    if (!event.target.files || event.target.files.length === 0) return;
-    const incomingFiles = Array.from(event.target.files);
+  const processIncomingFiles = async (incomingFiles: File[]) => {
+    if (!incomingFiles || incomingFiles.length === 0) return;
     const processedFiles: File[] = [];
     const processedPreviews: string[] = [];
 
@@ -235,6 +236,16 @@ function ContentGeneratorContent() {
 
     setImageFiles((prev) => [...prev, ...processedFiles]);
     setImagePreviews((prev) => [...prev, ...processedPreviews]);
+    toast({
+      title: 'Files Attached',
+      description: `Attached ${processedFiles.length} item${processedFiles.length > 1 ? 's' : ''} to slide deck context.`,
+    });
+  };
+
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    if (!event.target.files || event.target.files.length === 0) return;
+    const incomingFiles = Array.from(event.target.files);
+    await processIncomingFiles(incomingFiles);
     event.target.value = '';
   };
 
@@ -307,32 +318,17 @@ function ContentGeneratorContent() {
 
   const handlePaste = async (event: ClipboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     const items = event.clipboardData.items;
+    const pastedFiles: File[] = [];
     for (let i = 0; i < items.length; i++) {
-      if (items[i].type.indexOf('image') !== -1) {
+      if (items[i].kind === 'file') {
         const file = items[i].getAsFile();
         if (file) {
-          setImageFiles((prev) => [...prev, file]);
-          setImagePreviews((prev) => [...prev, URL.createObjectURL(file)]);
-          toast({ title: 'Image Pasted', description: 'Pasted image from clipboard.' });
-          break;
-        }
-      } else if (items[i].type === 'application/pdf') {
-        const file = items[i].getAsFile();
-        if (file) {
-          try {
-            const pageImages = await convertPdfToImages(file);
-            const newFiles = pageImages.map((p) => p.file);
-            const newPreviews = pageImages.map((p) => p.dataUrl);
-            setImageFiles((prev) => [...prev, ...newFiles]);
-            setImagePreviews((prev) => [...prev, ...newPreviews]);
-            toast({ title: 'PDF Pasted', description: `Converted PDF into ${pageImages.length} page images.` });
-          } catch {
-            setImageFiles((prev) => [...prev, file]);
-            setImagePreviews((prev) => [...prev, URL.createObjectURL(file)]);
-          }
-          break;
+          pastedFiles.push(file);
         }
       }
+    }
+    if (pastedFiles.length > 0) {
+      await processIncomingFiles(pastedFiles);
     }
   };
 
@@ -753,16 +749,62 @@ function ContentGeneratorContent() {
                         />
                       </div>
                     </div>
-                    <Textarea
-                      id="clinical-question"
-                      placeholder="Enter a clinical inquiry, ECG interpretation question, or case vignette..."
-                      value={question}
-                      onChange={(e) => setQuestion(e.target.value)}
-                      onPaste={handlePaste}
-                      className="min-h-[120px] text-xs sm:text-sm resize-none"
-                    />
+                    <div
+                      className="relative rounded-md transition-all"
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsDraggingOver(true);
+                      }}
+                      onDragEnter={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsDraggingOver(true);
+                      }}
+                      onDragLeave={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                        setIsDraggingOver(false);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsDraggingOver(false);
+                        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                          processIncomingFiles(Array.from(e.dataTransfer.files));
+                        }
+                      }}
+                    >
+                      <Textarea
+                        id="clinical-question"
+                        placeholder="Enter a clinical inquiry, ECG interpretation question, or case vignette..."
+                        value={question}
+                        onChange={(e) => setQuestion(e.target.value)}
+                        onPaste={handlePaste}
+                        className={`min-h-[120px] text-xs sm:text-sm resize-none transition-all ${
+                          isDraggingOver
+                            ? 'border-primary ring-2 ring-primary/40 bg-primary/5'
+                            : ''
+                        }`}
+                      />
+
+                      {isDraggingOver && (
+                        <div className="absolute inset-0 z-20 rounded-md bg-primary/10 border-2 border-dashed border-primary flex flex-col items-center justify-center p-4 backdrop-blur-2xs animate-in fade-in zoom-in-95 duration-150 pointer-events-none">
+                          <div className="p-2.5 rounded-full bg-primary text-primary-foreground shadow-xs mb-1.5 animate-bounce">
+                            <Upload className="h-5 w-5" />
+                          </div>
+                          <p className="text-xs font-bold text-primary">
+                            Drop PDF, Images, or Audio to Attach
+                          </p>
+                          <p className="text-[10px] text-muted-foreground mt-0.5">
+                            PDFs will be unpacked page-by-page automatically into slides
+                          </p>
+                        </div>
+                      )}
+                    </div>
                     <p className="text-[11px] text-muted-foreground">
-                      Dictate live speech with the mic icon above, or record / upload an audio memo below to send directly to Gemini.
+                      Tip: Drag &amp; drop PDFs or images directly into the text box above to attach.
                     </p>
                   </div>
 

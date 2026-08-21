@@ -59,6 +59,7 @@ function AiDiagnosisContent() {
   const [isLoading, setIsLoading] = useState(false);
   const [isAnalyzingReport, setIsAnalyzingReport] = useState(false);
   const [isConvertingPdf, setIsConvertingPdf] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isAskingFollowUp, setIsAskingFollowUp] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -156,10 +157,8 @@ function AiDiagnosisContent() {
     return () => clearInterval(interval);
   }, [isLoading, isAnalyzingReport]);
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    if (!event.target.files || event.target.files.length === 0) return;
-    const incomingFiles = Array.from(event.target.files);
-
+  const processIncomingFiles = async (incomingFiles: File[]) => {
+    if (!incomingFiles || incomingFiles.length === 0) return;
     const processedFiles: File[] = [];
     const processedPreviews: string[] = [];
 
@@ -200,7 +199,16 @@ function AiDiagnosisContent() {
 
     setFiles((prev) => [...prev, ...processedFiles]);
     setFilePreviews((prev) => [...prev, ...processedPreviews]);
-    // Reset file input value to allow re-uploading the same file
+    toast({
+      title: 'Files Attached',
+      description: `Attached ${processedFiles.length} item${processedFiles.length > 1 ? 's' : ''} to clinical workup.`,
+    });
+  };
+
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    if (!event.target.files || event.target.files.length === 0) return;
+    const incomingFiles = Array.from(event.target.files);
+    await processIncomingFiles(incomingFiles);
     event.target.value = '';
   };
 
@@ -273,35 +281,17 @@ function AiDiagnosisContent() {
 
   const handlePaste = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = event.clipboardData.items;
+    const pastedFiles: File[] = [];
     for (let i = 0; i < items.length; i++) {
-      if (items[i].type.indexOf('image') !== -1) {
+      if (items[i].kind === 'file') {
         const file = items[i].getAsFile();
         if (file) {
-          setFiles((prev) => [...prev, file]);
-          setFilePreviews((prev) => [...prev, URL.createObjectURL(file)]);
-          toast({ title: 'Image Pasted', description: 'Pasted image from clipboard.' });
-          break;
-        }
-      } else if (items[i].type === 'application/pdf') {
-        const file = items[i].getAsFile();
-        if (file) {
-          setIsConvertingPdf(true);
-          try {
-            const pageImages = await convertPdfToImages(file);
-            const newFiles = pageImages.map((p) => p.file);
-            const newPreviews = pageImages.map((p) => p.dataUrl);
-            setFiles((prev) => [...prev, ...newFiles]);
-            setFilePreviews((prev) => [...prev, ...newPreviews]);
-            toast({ title: 'PDF Pasted', description: `Converted PDF into ${pageImages.length} page images.` });
-          } catch {
-            setFiles((prev) => [...prev, file]);
-            setFilePreviews((prev) => [...prev, URL.createObjectURL(file)]);
-          } finally {
-            setIsConvertingPdf(false);
-          }
-          break;
+          pastedFiles.push(file);
         }
       }
+    }
+    if (pastedFiles.length > 0) {
+      await processIncomingFiles(pastedFiles);
     }
   };
 
@@ -677,16 +667,63 @@ function AiDiagnosisContent() {
                       />
                     </div>
                   </div>
-                  <Textarea
-                    id="patientData"
-                    placeholder="e.g. 54yo male with acute retrosternal chest pain radiating to back, BP 180/100, asymmetric pulses, elevated D-dimer and troponin..."
-                    value={patientData}
-                    onChange={(e) => setPatientData(e.target.value)}
-                    onPaste={handlePaste}
-                    className="min-h-[140px] resize-none text-xs sm:text-sm"
-                  />
+                  <div
+                    className="relative rounded-md transition-all"
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setIsDraggingOver(true);
+                    }}
+                    onDragEnter={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setIsDraggingOver(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      // Only cancel if leaving the outer container
+                      if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                      setIsDraggingOver(false);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setIsDraggingOver(false);
+                      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                        processIncomingFiles(Array.from(e.dataTransfer.files));
+                      }
+                    }}
+                  >
+                    <Textarea
+                      id="patientData"
+                      placeholder="e.g. 54yo male with acute retrosternal chest pain radiating to back, BP 180/100, asymmetric pulses, elevated D-dimer and troponin..."
+                      value={patientData}
+                      onChange={(e) => setPatientData(e.target.value)}
+                      onPaste={handlePaste}
+                      className={`min-h-[140px] resize-none text-xs sm:text-sm transition-all ${
+                        isDraggingOver
+                          ? 'border-primary ring-2 ring-primary/40 bg-primary/5'
+                          : ''
+                      }`}
+                    />
+
+                    {isDraggingOver && (
+                      <div className="absolute inset-0 z-20 rounded-md bg-primary/10 border-2 border-dashed border-primary flex flex-col items-center justify-center p-4 backdrop-blur-2xs animate-in fade-in zoom-in-95 duration-150 pointer-events-none">
+                        <div className="p-2.5 rounded-full bg-primary text-primary-foreground shadow-xs mb-1.5 animate-bounce">
+                          <Upload className="h-5 w-5" />
+                        </div>
+                        <p className="text-xs font-bold text-primary">
+                          Drop PDF, Images, or Audio to Attach
+                        </p>
+                        <p className="text-[10px] text-muted-foreground mt-0.5">
+                          PDFs will be unpacked page-by-page automatically
+                        </p>
+                      </div>
+                    )}
+                  </div>
                   <p className="text-[11px] text-muted-foreground">
-                    Tip: PDFs are automatically unpacked into individual page images upon upload.
+                    Tip: Drag &amp; drop PDFs or images directly into the text field above to attach.
                   </p>
                 </div>
 
