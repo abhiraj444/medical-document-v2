@@ -369,17 +369,91 @@ export function SlideEditor({
     );
   };
 
-  // PDF Export with wrapped titles and clean pagination
+  // Helper: Render rich formatted text supporting bold keyword highlighting and clean wrapping
+  const renderRichText = (
+    doc: any,
+    text: string,
+    boldPhrases: string[] = [],
+    startX: number,
+    startY: number,
+    maxWidth: number,
+    lineHeight: number = 5.2,
+    textColor: string = '#334155',
+    boldColor: string = '#0F172A'
+  ): number => {
+    if (!text) return startY;
+
+    type Token = { text: string; isBold: boolean };
+    let tokens: Token[] = [{ text, isBold: false }];
+
+    if (boldPhrases && boldPhrases.length > 0) {
+      const boldEscaped = boldPhrases
+        .filter(Boolean)
+        .map((b) => b.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&'));
+      if (boldEscaped.length > 0) {
+        const regex = new RegExp(`(${boldEscaped.join('|')})`, 'g');
+        const parts = text.split(regex).filter(Boolean);
+        tokens = parts.map((part) => ({
+          text: part,
+          isBold: boldPhrases.includes(part),
+        }));
+      }
+    }
+
+    type Word = { text: string; isBold: boolean };
+    const words: Word[] = [];
+    tokens.forEach((token) => {
+      const rawWords = token.text.split(/(\s+)/);
+      rawWords.forEach((rw) => {
+        if (rw) {
+          words.push({ text: rw, isBold: token.isBold });
+        }
+      });
+    });
+
+    let currentX = startX;
+    let currentY = startY;
+
+    words.forEach((word) => {
+      if (/^\s+$/.test(word.text)) {
+        if (word.text.includes('\n')) {
+          currentY += lineHeight;
+          currentX = startX;
+        } else {
+          doc.setFont('NotoSans', 'normal');
+          const spaceWidth = doc.getTextWidth(' ');
+          currentX += spaceWidth;
+        }
+        return;
+      }
+
+      doc.setFont('NotoSans', word.isBold ? 'bold' : 'normal');
+      const wordWidth = doc.getTextWidth(word.text);
+
+      if (currentX + wordWidth > startX + maxWidth && currentX > startX) {
+        currentY += lineHeight;
+        currentX = startX;
+      }
+
+      doc.setTextColor(word.isBold ? boldColor : textColor);
+      doc.text(word.text, currentX, currentY);
+      currentX += wordWidth;
+    });
+
+    return currentY + lineHeight;
+  };
+
+  // PDF Export with rich card formatting, bold highlights, badges, pearls & viva questions
   const handleExportToPdf = () => {
     setIsModifying(true);
     try {
-      const doc = new jsPDF();
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
       registerNotoSansRegular(doc);
       registerNotoSansBold(doc);
       registerNotoSansItalic(doc);
       doc.setFont('NotoSans');
 
-      const margin = 18;
+      const margin = 16;
       let currentY = margin;
       const pageHeight = doc.internal.pageSize.height;
       const pageWidth = doc.internal.pageSize.width;
@@ -393,68 +467,301 @@ export function SlideEditor({
       slides.forEach((slide, sIndex) => {
         if (sIndex > 0) addNewPage();
 
-        // Slide Title with multi-line wrapping so it NEVER overflows the page
-        doc.setFontSize(15);
-        doc.setTextColor('#1E3A8A');
-        doc.setFont('NotoSans', 'bold');
-        const titleText = `${sIndex + 1}. ${slide.title}`;
-        const titleLines = doc.splitTextToSize(titleText, contentWidth);
-        doc.text(titleLines, margin, currentY);
-        currentY += titleLines.length * 6.5 + 6;
+        // 1. Top Slide Accent Bar & Header Badge
+        doc.setFillColor(30, 58, 138); // Navy Blue
+        doc.rect(margin, currentY, contentWidth, 1.2, 'F');
+        currentY += 4.5;
 
+        // Slide Badge Pill (SLIDE #X)
+        doc.setFillColor(240, 253, 244); // Light Emerald
+        doc.setDrawColor(187, 247, 208);
+        doc.roundedRect(margin, currentY - 3, 20, 5.5, 1, 1, 'FD');
+
+        doc.setFont('NotoSans', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(21, 128, 61); // Emerald 700
+        doc.text(`SLIDE #${sIndex + 1}`, margin + 2.5, currentY + 0.8);
+
+        // Header Deck Tag
+        doc.setFont('NotoSans', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184); // Slate 400
+        doc.text('Clinical Teaching Deck', pageWidth - margin - 32, currentY + 0.8);
+
+        currentY += 6;
+
+        // 2. Slide Title
+        doc.setFontSize(14.5);
+        doc.setTextColor(30, 58, 138); // Navy
+        doc.setFont('NotoSans', 'bold');
+        const titleLines = doc.splitTextToSize(slide.title, contentWidth);
+        doc.text(titleLines, margin, currentY);
+        currentY += titleLines.length * 6 + 3;
+
+        // 3. Optional Slide Context Summary Subtitle
+        if (slide.summary) {
+          doc.setFillColor(248, 250, 252);
+          doc.setDrawColor(203, 213, 225);
+          doc.rect(margin, currentY - 2.5, 1.5, 6, 'F'); // Left accent bar
+
+          doc.setFont('NotoSans', 'italic');
+          doc.setFontSize(8.5);
+          doc.setTextColor(100, 116, 139);
+          const summaryLines = doc.splitTextToSize(slide.summary, contentWidth - 6);
+          doc.text(summaryLines, margin + 4, currentY + 1.5);
+          currentY += summaryLines.length * 4.5 + 4;
+        }
+
+        // 4. Content Items
         slide.content.forEach((item) => {
-          if (currentY > pageHeight - 30) addNewPage();
+          if (currentY > pageHeight - 35) addNewPage();
 
           if (item.type === 'paragraph') {
-            doc.setFontSize(10.5);
-            doc.setFont('NotoSans', 'normal');
-            doc.setTextColor('#333333');
-            const lines = doc.splitTextToSize(item.text, contentWidth);
-            if (currentY + lines.length * 5.5 > pageHeight - margin) addNewPage();
-            doc.text(lines, margin, currentY);
-            currentY += lines.length * 5.5 + 4;
+            doc.setFontSize(10);
+            // Render styled card container around paragraph
+            const startBoxY = currentY - 1;
+            const endTextY = renderRichText(
+              doc,
+              item.text,
+              item.bold || [],
+              margin + 4,
+              currentY + 3.5,
+              contentWidth - 8,
+              5.2,
+              '#334155',
+              '#0F172A'
+            );
+            const boxHeight = Math.max(endTextY - startBoxY + 1, 10);
+
+            // Draw box behind
+            doc.setFillColor(255, 255, 255);
+            doc.setDrawColor(226, 232, 240);
+            doc.roundedRect(margin, startBoxY, contentWidth, boxHeight, 1.5, 1.5, 'S');
+
+            // Re-render text on top for clean sharpness
+            renderRichText(
+              doc,
+              item.text,
+              item.bold || [],
+              margin + 4,
+              currentY + 3.5,
+              contentWidth - 8,
+              5.2,
+              '#334155',
+              '#0F172A'
+            );
+
+            currentY = startBoxY + boxHeight + 4;
           } else if (item.type === 'bullet_list' || item.type === 'numbered_list') {
-            (item.items || []).forEach((listItem, lIndex) => {
-              doc.setFontSize(10.5);
-              doc.setFont('NotoSans', 'normal');
-              doc.setTextColor('#333333');
-              const prefix = item.type === 'bullet_list' ? '• ' : `${lIndex + 1}. `;
-              const lines = doc.splitTextToSize(prefix + listItem.text, contentWidth - 6);
-              if (currentY + lines.length * 5.5 > pageHeight - margin) addNewPage();
-              doc.text(lines, margin + 4, currentY);
-              currentY += lines.length * 5.5 + 2.5;
-            });
-            currentY += 3;
+            doc.setFontSize(9.8);
+            const items = item.items || [];
+            if (items.length > 0) {
+              const startBoxY = currentY - 1;
+              let tempY = currentY + 3.5;
+
+              // Calculate overall list height
+              items.forEach((listItem, lIndex) => {
+                const bulletPrefix = item.type === 'bullet_list' ? '• ' : `${lIndex + 1}. `;
+                const prefixWidth = doc.getTextWidth(bulletPrefix) + 1.5;
+                tempY = renderRichText(
+                  doc,
+                  listItem.text,
+                  listItem.bold || [],
+                  margin + 4 + prefixWidth,
+                  tempY,
+                  contentWidth - 8 - prefixWidth,
+                  5.2,
+                  '#334155',
+                  '#0F172A'
+                );
+                tempY += 1.5;
+              });
+
+              const listHeight = Math.max(tempY - startBoxY + 1, 12);
+
+              // Draw card container
+              doc.setFillColor(255, 255, 255);
+              doc.setDrawColor(226, 232, 240);
+              doc.roundedRect(margin, startBoxY, contentWidth, listHeight, 1.5, 1.5, 'S');
+
+              // Draw list items with bullet/numbers and rich text
+              let itemY = currentY + 3.5;
+              items.forEach((listItem, lIndex) => {
+                if (item.type === 'bullet_list') {
+                  doc.setFont('NotoSans', 'bold');
+                  doc.setFontSize(10);
+                  doc.setTextColor(30, 58, 138); // Primary Blue bullet
+                  doc.text('•', margin + 4, itemY);
+                  const prefixWidth = 4.5;
+                  doc.setFontSize(9.8);
+                  itemY = renderRichText(
+                    doc,
+                    listItem.text,
+                    listItem.bold || [],
+                    margin + 4 + prefixWidth,
+                    itemY,
+                    contentWidth - 8 - prefixWidth,
+                    5.2,
+                    '#334155',
+                    '#0F172A'
+                  );
+                } else {
+                  doc.setFont('NotoSans', 'bold');
+                  doc.setFontSize(8.5);
+                  doc.setTextColor(30, 58, 138);
+                  doc.text(`${lIndex + 1}.`, margin + 4, itemY);
+                  const prefixWidth = 6;
+                  doc.setFontSize(9.8);
+                  itemY = renderRichText(
+                    doc,
+                    listItem.text,
+                    listItem.bold || [],
+                    margin + 4 + prefixWidth,
+                    itemY,
+                    contentWidth - 8 - prefixWidth,
+                    5.2,
+                    '#334155',
+                    '#0F172A'
+                  );
+                }
+                itemY += 1.5;
+              });
+
+              currentY = startBoxY + listHeight + 4;
+            }
           } else if (item.type === 'table') {
-            // Check if there is enough room for table headers and first row
             if (currentY > pageHeight - 45) addNewPage();
             (doc as any).autoTable({
               startY: currentY,
               head: [item.headers],
-              body: (item.rows || []).map(r => r.cells),
+              body: (item.rows || []).map((r) => r.cells),
               margin: { left: margin, right: margin },
               theme: 'grid',
-              styles: { font: 'NotoSans', fontSize: 9.5, cellPadding: 3, overflow: 'linebreak' },
-              headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold' },
-              alternateRowStyles: { fillColor: [248, 250, 252] },
+              styles: {
+                font: 'NotoSans',
+                fontSize: 8.5,
+                cellPadding: 2.8,
+                overflow: 'linebreak',
+                textColor: [30, 41, 59],
+              },
+              headStyles: {
+                fillColor: [30, 58, 138],
+                textColor: 255,
+                fontStyle: 'bold',
+                fontSize: 9,
+              },
+              alternateRowStyles: {
+                fillColor: [248, 250, 252],
+              },
             });
-            currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 8 : currentY + 15;
+            currentY = (doc as any).lastAutoTable?.finalY
+              ? (doc as any).lastAutoTable.finalY + 6
+              : currentY + 15;
           } else if (item.type === 'note') {
-            doc.setFontSize(10);
-            doc.setFont('NotoSans', 'italic');
-            doc.setTextColor('#B45309');
-            const cleanNote = `Clinical Note: ${item.text.replace(/^Note:\s*/i, '')}`;
-            const lines = doc.splitTextToSize(cleanNote, contentWidth);
-            if (currentY + lines.length * 5 > pageHeight - margin) addNewPage();
-            doc.text(lines, margin, currentY);
-            currentY += lines.length * 5 + 4;
+            const cleanNote = item.text.replace(/^Note:\s*/i, '');
+            const noteLines = doc.splitTextToSize(cleanNote, contentWidth - 8);
+            const noteHeight = noteLines.length * 4.5 + 8;
+
+            doc.setFillColor(254, 252, 232); // Light yellow
+            doc.setDrawColor(253, 224, 71);
+            doc.roundedRect(margin, currentY, contentWidth, noteHeight, 1.5, 1.5, 'FD');
+
+            doc.setFont('NotoSans', 'bold');
+            doc.setFontSize(8);
+            doc.setTextColor(180, 83, 9); // Amber 700
+            doc.text('📌 Clinical Annotation:', margin + 4, currentY + 4.5);
+
+            doc.setFont('NotoSans', 'normal');
+            doc.setFontSize(8.5);
+            doc.setTextColor(120, 53, 15); // Amber 900
+            doc.text(noteLines, margin + 4, currentY + 9);
+
+            currentY += noteHeight + 4;
           }
         });
+
+        // 5. Clinical Pearls Box (if present on slide)
+        if (slide.clinicalPearls && slide.clinicalPearls.length > 0) {
+          if (currentY > pageHeight - 30) addNewPage();
+
+          const pearlLines: string[][] = slide.clinicalPearls.map((p) =>
+            doc.splitTextToSize(`✨ ${p}`, contentWidth - 8)
+          );
+          const totalLinesCount = pearlLines.reduce((acc, lines) => acc + lines.length, 0);
+          const boxHeight = totalLinesCount * 4.2 + 8;
+
+          doc.setFillColor(240, 253, 244); // Emerald 50
+          doc.setDrawColor(187, 247, 208); // Emerald 200
+          doc.roundedRect(margin, currentY, contentWidth, boxHeight, 1.5, 1.5, 'FD');
+
+          doc.setFont('NotoSans', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(21, 128, 61); // Emerald 700
+          doc.text('Clinical Pearls & High-Yield Insights', margin + 4, currentY + 4.5);
+
+          doc.setFont('NotoSans', 'normal');
+          doc.setFontSize(8);
+          doc.setTextColor(6, 78, 59); // Emerald 900
+          let pearlY = currentY + 8.5;
+          pearlLines.forEach((lines) => {
+            doc.text(lines, margin + 4, pearlY);
+            pearlY += lines.length * 4.2;
+          });
+
+          currentY += boxHeight + 4;
+        }
+
+        // 6. Proactive Viva / Board Questions (if present on slide)
+        if (slide.proactiveQuestions && slide.proactiveQuestions.length > 0) {
+          if (currentY > pageHeight - 30) addNewPage();
+
+          const qLines: string[][] = slide.proactiveQuestions.map((q, qIdx) =>
+            doc.splitTextToSize(`Q${qIdx + 1}: ${q}`, contentWidth - 8)
+          );
+          const totalQCount = qLines.reduce((acc, lines) => acc + lines.length, 0);
+          const boxHeight = totalQCount * 4.2 + 8;
+
+          doc.setFillColor(239, 246, 255); // Blue 50
+          doc.setDrawColor(191, 219, 254); // Blue 200
+          doc.roundedRect(margin, currentY, contentWidth, boxHeight, 1.5, 1.5, 'FD');
+
+          doc.setFont('NotoSans', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(29, 78, 216); // Blue 700
+          doc.text('Viva & Board Exam Focus Questions', margin + 4, currentY + 4.5);
+
+          doc.setFont('NotoSans', 'normal');
+          doc.setFontSize(8);
+          doc.setTextColor(30, 58, 138); // Blue 900
+          let qY = currentY + 8.5;
+          qLines.forEach((lines) => {
+            doc.text(lines, margin + 4, qY);
+            qY += lines.length * 4.2;
+          });
+
+          currentY += boxHeight + 4;
+        }
       });
+
+      // 7. Add Footers and Page Numbers to all pages
+      const totalPages = (doc.internal as any).getNumberOfPages();
+      for (let i = 1; i <= totalPages; i++) {
+        doc.setPage(i);
+        doc.setFont('NotoSans', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184);
+
+        // Bottom line
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageHeight - 8, pageWidth - margin, pageHeight - 8);
+
+        doc.text(`MediGen Slide Studio • ${topic || 'Medical Presentation'}`, margin, pageHeight - 4.5);
+        doc.text(`Slide ${i} of ${totalPages}`, pageWidth - margin - 20, pageHeight - 4.5);
+      }
 
       const fileName = `${topic.replace(/\s+/g, '_') || 'medical_presentation'}.pdf`;
       doc.save(fileName);
-      toast({ title: 'PDF Downloaded', description: 'Your PDF presentation has been saved.' });
+      toast({ title: 'PDF Downloaded', description: 'Your formatted PDF presentation has been saved.' });
     } catch (e) {
       console.error('PDF export error:', e);
       toast({ title: 'Error', description: 'Failed to generate PDF.', variant: 'destructive' });
