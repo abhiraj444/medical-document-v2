@@ -22,9 +22,17 @@ import {
   BrainCircuit,
   Filter,
   Stethoscope,
+  FileDown,
+  Printer,
+  Loader2,
 } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { useToast } from '@/hooks/use-toast';
+import { jsPDF } from 'jspdf';
+import 'jspdf-autotable';
+import { registerNotoSansRegular } from '@/lib/pdf-fonts/NotoSansRegular';
+import { registerNotoSansBold } from '@/lib/pdf-fonts/NotoSansBold';
+import { registerNotoSansItalic } from '@/lib/pdf-fonts/NotoSansItalic';
 
 interface ReportParameterAnalysisProps {
   data: ReportKnowledgeData;
@@ -42,6 +50,7 @@ export function ReportParameterAnalysis({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [copied, setCopied] = useState(false);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const { toast } = useToast();
 
   const categories = useMemo(() => {
@@ -180,12 +189,279 @@ export function ReportParameterAnalysis({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleDownloadPdf = () => {
+    if (allParameters.length === 0) {
+      toast({ title: 'No Parameters', description: 'No report parameters to export.', variant: 'destructive' });
+      return;
+    }
+
+    setIsGeneratingPdf(true);
+    try {
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      registerNotoSansRegular(doc);
+      registerNotoSansBold(doc);
+      registerNotoSansItalic(doc);
+      doc.setFont('NotoSans');
+
+      const margin = 14;
+      let currentY = margin;
+      const pageWidth = doc.internal.pageSize.width;
+      const pageHeight = doc.internal.pageSize.height;
+      const contentWidth = pageWidth - 2 * margin;
+
+      // Header Banner
+      doc.setFillColor(30, 58, 138); // Navy Blue #1E3A8A
+      doc.rect(margin, currentY, contentWidth, 18, 'F');
+
+      doc.setFont('NotoSans', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(255, 255, 255);
+      doc.text('MEDIGEN CLINICAL REPORT & PARAMETER ANALYSIS', margin + 5, currentY + 7);
+
+      doc.setFont('NotoSans', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(200, 220, 255);
+      doc.text(
+        `Generated: ${new Date().toLocaleString()} | ${data.reportType || 'Clinical Diagnostic Report'}`,
+        margin + 5,
+        currentY + 13
+      );
+
+      currentY += 23;
+
+      // Report Overview Box
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(margin, currentY, contentWidth, data.patientOverview ? 24 : 16, 2, 2, 'FD');
+
+      doc.setFont('NotoSans', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(15, 23, 42);
+      doc.text(data.reportType || 'Clinical Diagnostic Report', margin + 4, currentY + 6);
+
+      doc.setFont('NotoSans', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `Total Parameters: ${allParameters.length}    |    Out of Range / Abnormal: ${data.abnormalParametersCount || 0}`,
+        margin + 4,
+        currentY + 11
+      );
+
+      if (data.patientOverview) {
+        doc.setFontSize(8);
+        const overviewLines = doc.splitTextToSize(`Overview: ${data.patientOverview}`, contentWidth - 8);
+        doc.text(overviewLines, margin + 4, currentY + 16);
+        currentY += 28;
+      } else {
+        currentY += 20;
+      }
+
+      // Critical Alerts if any
+      if (data.criticalAlerts && data.criticalAlerts.length > 0) {
+        doc.setFillColor(254, 242, 242);
+        doc.setDrawColor(252, 165, 165);
+        const alertText = data.criticalAlerts.join(' • ');
+        const alertLines = doc.splitTextToSize(`CRITICAL ALERTS: ${alertText}`, contentWidth - 8);
+        const alertHeight = alertLines.length * 4.5 + 6;
+
+        doc.roundedRect(margin, currentY, contentWidth, alertHeight, 1.5, 1.5, 'FD');
+        doc.setTextColor(185, 28, 28);
+        doc.setFont('NotoSans', 'bold');
+        doc.setFontSize(8.5);
+        doc.text(alertLines, margin + 4, currentY + 5);
+
+        currentY += alertHeight + 4;
+      }
+
+      // Key Clinical Highlights
+      if (data.keyClinicalHighlights && data.keyClinicalHighlights.length > 0) {
+        doc.setFont('NotoSans', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(30, 58, 138);
+        doc.text('Key Clinical Highlights & Takeaways', margin, currentY);
+        currentY += 4.5;
+
+        doc.setFont('NotoSans', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(51, 65, 85);
+        data.keyClinicalHighlights.forEach((highlight) => {
+          const lines = doc.splitTextToSize(`• ${highlight}`, contentWidth - 4);
+          doc.text(lines, margin + 2, currentY);
+          currentY += lines.length * 3.8 + 1;
+        });
+        currentY += 3;
+      }
+
+      // Parameter Summary Table
+      const tableRows = allParameters.map((p, idx) => [
+        `${idx + 1}. ${p.name}`,
+        p.category || 'General',
+        `${p.value} ${p.unit || ''}`.trim(),
+        p.referenceRange || 'N/A',
+        p.status.toUpperCase().replace('_', ' '),
+        p.interpretation || 'Evaluated',
+      ]);
+
+      (doc as any).autoTable({
+        startY: currentY,
+        head: [['Parameter', 'Category', 'Observed Value', 'Ref. Range', 'Status', 'Clinical Interpretation']],
+        body: tableRows,
+        margin: { left: margin, right: margin },
+        theme: 'grid',
+        styles: {
+          font: 'NotoSans',
+          fontSize: 7.5,
+          cellPadding: 2.2,
+          overflow: 'linebreak',
+        },
+        headStyles: {
+          fillColor: [30, 58, 138],
+          textColor: 255,
+          fontStyle: 'bold',
+          fontSize: 8,
+        },
+        columnStyles: {
+          0: { cellWidth: 32, fontStyle: 'bold' },
+          1: { cellWidth: 26 },
+          2: { cellWidth: 24, fontStyle: 'bold' },
+          3: { cellWidth: 24 },
+          4: { cellWidth: 22, fontStyle: 'bold' },
+          5: { cellWidth: 'auto' },
+        },
+        didParseCell: (hookData: any) => {
+          if (hookData.section === 'body') {
+            const rowData = allParameters[hookData.row.index];
+            if (rowData) {
+              if (hookData.column.index === 4) {
+                if (rowData.status === 'critical_high' || rowData.status === 'critical_low') {
+                  hookData.cell.styles.textColor = [185, 28, 28];
+                } else if (rowData.status === 'high' || rowData.status === 'low') {
+                  hookData.cell.styles.textColor = [217, 119, 6];
+                } else if (rowData.status === 'normal') {
+                  hookData.cell.styles.textColor = [16, 185, 129];
+                }
+              }
+            }
+          }
+        },
+      });
+
+      currentY = (doc as any).lastAutoTable.finalY + 8;
+
+      // Detailed "What If" Clinical Analysis Section
+      if (currentY > pageHeight - 40) {
+        doc.addPage();
+        currentY = margin;
+      }
+
+      doc.setFont('NotoSans', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(30, 58, 138);
+      doc.text('Detailed Parameter "What-If?" Pathophysiology Breakdown', margin, currentY);
+      currentY += 6;
+
+      allParameters.forEach((param, index) => {
+        if (currentY > pageHeight - 35) {
+          doc.addPage();
+          currentY = margin;
+        }
+
+        // Parameter Header Box
+        doc.setFillColor(241, 245, 249);
+        doc.roundedRect(margin, currentY, contentWidth, 7, 1, 1, 'F');
+        doc.setFont('NotoSans', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(
+          `${index + 1}. ${param.name} (${param.category}) — Observed: ${param.value} ${param.unit || ''} [${param.status.toUpperCase().replace('_', ' ')}]`,
+          margin + 3,
+          currentY + 4.8
+        );
+        currentY += 9;
+
+        // What if Increased
+        if (param.whatIfIncreased) {
+          doc.setFont('NotoSans', 'bold');
+          doc.setFontSize(7.5);
+          doc.setTextColor(185, 28, 28);
+          doc.text('▲ What if Increased / Elevated:', margin + 3, currentY);
+          currentY += 3.8;
+
+          doc.setFont('NotoSans', 'normal');
+          doc.setTextColor(51, 65, 85);
+          const incLines = doc.splitTextToSize(param.whatIfIncreased, contentWidth - 8);
+          if (currentY + incLines.length * 3.5 > pageHeight - margin) {
+            doc.addPage();
+            currentY = margin;
+          }
+          doc.text(incLines, margin + 5, currentY);
+          currentY += incLines.length * 3.5 + 2.5;
+        }
+
+        // What if Decreased
+        if (param.whatIfDecreased) {
+          if (currentY > pageHeight - 20) {
+            doc.addPage();
+            currentY = margin;
+          }
+          doc.setFont('NotoSans', 'bold');
+          doc.setFontSize(7.5);
+          doc.setTextColor(37, 99, 235);
+          doc.text('▼ What if Decreased / Low:', margin + 3, currentY);
+          currentY += 3.8;
+
+          doc.setFont('NotoSans', 'normal');
+          doc.setTextColor(51, 65, 85);
+          const decLines = doc.splitTextToSize(param.whatIfDecreased, contentWidth - 8);
+          if (currentY + decLines.length * 3.5 > pageHeight - margin) {
+            doc.addPage();
+            currentY = margin;
+          }
+          doc.text(decLines, margin + 5, currentY);
+          currentY += decLines.length * 3.5 + 4;
+        }
+      });
+
+      // Add Page Numbers & Footer to all pages
+      const totalPages = (doc.internal as any).getNumberOfPages();
+      for (let i = 1; i <= totalPages; i++) {
+        doc.setPage(i);
+        doc.setFont('NotoSans', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184);
+
+        // Bottom line
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageHeight - 8, pageWidth - margin, pageHeight - 8);
+
+        doc.text('MediGen Clinical Intelligence • Diagnostic Support & Education', margin, pageHeight - 4.5);
+        doc.text(`Page ${i} of ${totalPages}`, pageWidth - margin - 18, pageHeight - 4.5);
+      }
+
+      const cleanFileName = (data.reportType || 'Medical_Report_Parameters')
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 30);
+      doc.save(`${cleanFileName}_Parameters.pdf`);
+      toast({ title: 'PDF Downloaded', description: 'Structured laboratory report saved as PDF.' });
+    } catch (err: any) {
+      console.error('PDF generation error:', err);
+      toast({ title: 'PDF Generation Failed', description: err?.message || 'Could not export PDF.', variant: 'destructive' });
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
+  const handlePrint = () => {
+    window.print();
+  };
+
   return (
     <div className="space-y-6 w-full max-w-full">
       {/* Top Header Card */}
-      <Card className="border border-border bg-card shadow-xs overflow-hidden">
+      <Card className="border border-border bg-card shadow-xs overflow-hidden print:border-none print:shadow-none">
         {/* Top Oxford Blue & Emerald Ruler Strip */}
-        <div className="h-1.5 w-full bg-gradient-to-r from-blue-600 via-primary to-emerald-500" />
+        <div className="h-1.5 w-full bg-gradient-to-r from-blue-600 via-primary to-emerald-500 print:hidden" />
 
         <CardHeader className="p-4 sm:p-6 pb-3 space-y-2">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -211,15 +487,39 @@ export function ReportParameterAnalysis({
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 print:hidden">
+              <Button
+                variant="default"
+                size="sm"
+                onClick={handleDownloadPdf}
+                disabled={isGeneratingPdf}
+                className="h-8 text-xs font-semibold gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90 shadow-2xs"
+                title="Download formatted PDF report"
+              >
+                {isGeneratingPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5" />}
+                <span>{isGeneratingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handlePrint}
+                className="h-8 text-xs font-semibold gap-1.5 shadow-2xs"
+                title="Print report"
+              >
+                <Printer className="h-3.5 w-3.5 text-muted-foreground" />
+                <span className="hidden sm:inline">Print</span>
+              </Button>
+
               <Button
                 variant="outline"
                 size="sm"
                 onClick={handleCopySummary}
                 className="h-8 text-xs gap-1.5 shadow-2xs"
+                title="Copy lab sheet text"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copied ? 'Copied' : 'Copy Lab Sheet'}</span>
+                <span className="hidden sm:inline">{copied ? 'Copied' : 'Copy Lab Sheet'}</span>
               </Button>
             </div>
           </div>
