@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { DiagnosisCard } from '@/components/DiagnosisCard';
+import { ReportParameterAnalysis } from '@/components/ReportParameterAnalysis';
 import {
   FileText,
   Loader2,
@@ -24,14 +25,24 @@ import {
   ChevronRight,
   AlertCircle,
   AlertTriangle,
-  ClipboardList
+  ClipboardList,
+  FlaskConical,
+  Activity,
+  Layers,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useSettings } from '@/context/SettingsContext';
 import { ModeLanguageSelector } from '@/components/ModeLanguageSelector';
 import { LocalDataService, type LocalCase } from '@/lib/LocalDataService';
 import { ClientSideAiService } from '@/lib/ClientSideAiService';
-import type { StructuredQuestion, DiagnosisItem, ClinicalAnswerData, FollowUpThread } from '@/types';
+import { convertPdfToImages, isPdfFile } from '@/lib/pdf-to-images';
+import type {
+  StructuredQuestion,
+  DiagnosisItem,
+  ClinicalAnswerData,
+  FollowUpThread,
+  ReportKnowledgeData,
+} from '@/types';
 import { QuestionDisplay } from '@/components/QuestionDisplay';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { VoiceInputButton } from '@/components/VoiceInputButton';
@@ -46,11 +57,15 @@ function AiDiagnosisContent() {
   const [files, setFiles] = useState<File[]>([]);
   const [filePreviews, setFilePreviews] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isAnalyzingReport, setIsAnalyzingReport] = useState(false);
+  const [isConvertingPdf, setIsConvertingPdf] = useState(false);
   const [isAskingFollowUp, setIsAskingFollowUp] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [results, setResults] = useState<DiagnosisItem[] | null>(null);
   const [clinicalAnswer, setClinicalAnswer] = useState<ClinicalAnswerData | null>(null);
+  const [reportKnowledge, setReportKnowledge] = useState<ReportKnowledgeData | null>(null);
+  const [activeOutputTab, setActiveOutputTab] = useState<'diagnosis' | 'report'>('diagnosis');
   const [proactiveQuestions, setProactiveQuestions] = useState<string[]>([]);
   const [audioDurations, setAudioDurations] = useState<Record<number, number>>({});
   const [caseSummaryForPresentation, setCaseSummaryForPresentation] = useState<string>('');
@@ -93,10 +108,18 @@ function AiDiagnosisContent() {
             setFilePreviews(caseData.inputData?.supportingDocuments || []);
             setResults(caseData.outputData?.diagnoses || null);
             setClinicalAnswer(caseData.outputData?.clinicalAnswer || null);
+            setReportKnowledge(caseData.outputData?.reportKnowledge || null);
             setProactiveQuestions(caseData.outputData?.proactiveQuestions || []);
             setCaseSummaryForPresentation(caseData.outputData?.caseSummaryForPresentation || '');
             setFollowUpThreads(caseData.outputData?.followUpThreads || []);
             setCurrentCaseId(caseId);
+
+            if (caseData.outputData?.reportKnowledge && (!caseData.outputData?.diagnoses || caseData.outputData.diagnoses.length === 0)) {
+              setActiveOutputTab('report');
+            } else {
+              setActiveOutputTab('diagnosis');
+            }
+
             toast({ title: 'Case Loaded', description: `Loaded: ${caseData.title}` });
           } else {
             toast({ title: 'Error', description: 'Could not find case.', variant: 'destructive' });
@@ -115,14 +138,14 @@ function AiDiagnosisContent() {
 
   const PROGRESS_MESSAGES = [
     '📋 Reading clinical notes & patient history...',
-    '🔬 Analyzing lab values & imaging...',
-    '🧠 Generating differential diagnoses...',
-    '📊 Ranking pre-test probabilities...',
+    '🔬 Analyzing lab values & imaging parameters...',
+    '🧠 Generating differential diagnoses & likelihoods...',
+    '📊 Ranking pre-test probabilities & blind spots...',
     '✅ Synthesizing guideline-directed management...',
   ];
 
   useEffect(() => {
-    if (!isLoading) {
+    if (!isLoading && !isAnalyzingReport) {
       setProgressStep(0);
       return;
     }
@@ -130,15 +153,54 @@ function AiDiagnosisContent() {
       setProgressStep((prev) => (prev < PROGRESS_MESSAGES.length - 1 ? prev + 1 : prev));
     }, 4500);
     return () => clearInterval(interval);
-  }, [isLoading]);
+  }, [isLoading, isAnalyzingReport]);
 
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    if (event.target.files) {
-      const newFiles = Array.from(event.target.files);
-      setFiles((prev) => [...prev, ...newFiles]);
-      const newPreviews = newFiles.map((file) => URL.createObjectURL(file));
-      setFilePreviews((prev) => [...prev, ...newPreviews]);
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    if (!event.target.files || event.target.files.length === 0) return;
+    const incomingFiles = Array.from(event.target.files);
+
+    const processedFiles: File[] = [];
+    const processedPreviews: string[] = [];
+
+    for (const file of incomingFiles) {
+      if (isPdfFile(file)) {
+        setIsConvertingPdf(true);
+        toast({
+          title: 'Unpacking PDF Document',
+          description: `Rendering pages of "${file.name}" as separate images for visual AI analysis...`,
+        });
+        try {
+          const pageImages = await convertPdfToImages(file);
+          for (const page of pageImages) {
+            processedFiles.push(page.file);
+            processedPreviews.push(page.dataUrl);
+          }
+          toast({
+            title: 'PDF Unpacked',
+            description: `Converted "${file.name}" into ${pageImages.length} separate page image${pageImages.length > 1 ? 's' : ''}.`,
+          });
+        } catch (err) {
+          console.error('PDF conversion failed:', err);
+          toast({
+            title: 'PDF Processing Notice',
+            description: `Could not unpack PDF pages: ${err instanceof Error ? err.message : 'Unknown error'}. Attached original file.`,
+            variant: 'destructive',
+          });
+          processedFiles.push(file);
+          processedPreviews.push(URL.createObjectURL(file));
+        } finally {
+          setIsConvertingPdf(false);
+        }
+      } else {
+        processedFiles.push(file);
+        processedPreviews.push(URL.createObjectURL(file));
+      }
     }
+
+    setFiles((prev) => [...prev, ...processedFiles]);
+    setFilePreviews((prev) => [...prev, ...processedPreviews]);
+    // Reset file input value to allow re-uploading the same file
+    event.target.value = '';
   };
 
   const handleAudioRecorded = (audio: RecordedAudio) => {
@@ -150,13 +212,13 @@ function AiDiagnosisContent() {
     }
     toast({
       title: 'Voice Memo Attached',
-      description: `Attached ${audio.fileName} (${audio.duration}s). Ready to send to Gemini!`,
+      description: `Attached ${audio.fileName} (${audio.duration}s). Ready for AI analysis!`,
     });
   };
 
   const handleRemoveFile = (indexToRemove: number) => {
-    setFiles(files.filter((_, index) => index !== indexToRemove));
-    setFilePreviews(filePreviews.filter((_, index) => index !== indexToRemove));
+    setFiles((prev) => prev.filter((_, index) => index !== indexToRemove));
+    setFilePreviews((prev) => prev.filter((_, index) => index !== indexToRemove));
   };
 
   const isAudioItem = (item: File | string, index?: number) => {
@@ -174,7 +236,7 @@ function AiDiagnosisContent() {
     return `Audio Note ${index + 1}`;
   };
 
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = event.clipboardData.items;
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image') !== -1) {
@@ -183,6 +245,25 @@ function AiDiagnosisContent() {
           setFiles((prev) => [...prev, file]);
           setFilePreviews((prev) => [...prev, URL.createObjectURL(file)]);
           toast({ title: 'Image Pasted', description: 'Pasted image from clipboard.' });
+          break;
+        }
+      } else if (items[i].type === 'application/pdf') {
+        const file = items[i].getAsFile();
+        if (file) {
+          setIsConvertingPdf(true);
+          try {
+            const pageImages = await convertPdfToImages(file);
+            const newFiles = pageImages.map((p) => p.file);
+            const newPreviews = pageImages.map((p) => p.dataUrl);
+            setFiles((prev) => [...prev, ...newFiles]);
+            setFilePreviews((prev) => [...prev, ...newPreviews]);
+            toast({ title: 'PDF Pasted', description: `Converted PDF into ${pageImages.length} page images.` });
+          } catch {
+            setFiles((prev) => [...prev, file]);
+            setFilePreviews((prev) => [...prev, URL.createObjectURL(file)]);
+          } finally {
+            setIsConvertingPdf(false);
+          }
           break;
         }
       }
@@ -198,11 +279,86 @@ function AiDiagnosisContent() {
     });
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  /**
+   * Action 1: Dedicated Report Knowledge & Parameter Breakdown
+   */
+  const handleAnalyzeReportOnly = async () => {
     if (!user) return;
     if (!isConfigured) {
-      const missingKeyMsg = 'Google Gemini API Key is missing. Please add your key in Settings or set GEMINI_API_KEY in your deployment environment variables.';
+      const missingKeyMsg = 'Google Gemini API Key is missing. Please add your key in Settings.';
+      setErrorMessage(missingKeyMsg);
+      toast({ title: 'API Key Missing', description: 'Please set your Gemini API Key in Settings.', variant: 'destructive' });
+      return;
+    }
+
+    setIsAnalyzingReport(true);
+    setErrorMessage(null);
+    try {
+      const imageUrls = await Promise.all(
+        files.map((file) => LocalDataService.saveFile(file, user.id))
+      );
+      const images = await Promise.all(files.map(fileToDataUri));
+
+      const reportData = await ClientSideAiService.generateReportKnowledge(
+        aiConfig,
+        patientData.trim() || undefined,
+        images,
+        { language, audienceMode }
+      );
+
+      setReportKnowledge(reportData);
+      setActiveOutputTab('report');
+
+      const summaryTitle = reportData.reportType || 'Medical Report Parameter Breakdown';
+      const newStructuredQuestion = { summary: summaryTitle, images: imageUrls };
+      setStructuredQuestion(newStructuredQuestion);
+      setFilePreviews(imageUrls);
+
+      const caseData: Partial<LocalCase> = {
+        id: currentCaseId || undefined,
+        userId: user.id,
+        type: 'diagnosis',
+        title: summaryTitle,
+        inputData: {
+          patientData: patientData.trim() || null,
+          supportingDocuments: imageUrls,
+          structuredQuestion: newStructuredQuestion,
+        },
+        outputData: {
+          diagnoses: results || [],
+          clinicalAnswer: clinicalAnswer || null,
+          reportKnowledge: reportData,
+          proactiveQuestions,
+          caseSummaryForPresentation,
+          followUpThreads,
+        },
+      };
+
+      const savedId = await LocalDataService.saveCase(caseData);
+      if (!currentCaseId) setCurrentCaseId(savedId);
+
+      toast({
+        title: 'Report Analyzed',
+        description: `Extracted ${reportData.totalParametersCount || 0} parameters with What-If explanations.`,
+      });
+    } catch (error: any) {
+      console.error('Report analysis failed:', error);
+      const msg = error?.message || 'Failed to analyze medical report parameters.';
+      setErrorMessage(msg);
+      toast({ title: 'Report Analysis Error', description: msg, variant: 'destructive', duration: 9000 });
+    } finally {
+      setIsAnalyzingReport(false);
+    }
+  };
+
+  /**
+   * Action 2: Full Clinical Diagnosis (Includes Differentials + Guideline Management + Report Parameters)
+   */
+  const handleSubmit = async (event?: React.FormEvent) => {
+    if (event) event.preventDefault();
+    if (!user) return;
+    if (!isConfigured) {
+      const missingKeyMsg = 'Google Gemini API Key is missing. Please add your key in Settings.';
       setErrorMessage(missingKeyMsg);
       toast({
         title: 'API Key Missing',
@@ -219,7 +375,7 @@ function AiDiagnosisContent() {
       );
       const images = await Promise.all(files.map(fileToDataUri));
 
-      // Single comprehensive clinical call
+      // Single comprehensive clinical call with report knowledge extraction
       const analysis = await ClientSideAiService.generateComprehensiveDiagnosis(
         aiConfig,
         patientData.trim() || undefined,
@@ -231,7 +387,10 @@ function AiDiagnosisContent() {
       setClinicalAnswer(analysis.clinicalAnswer);
       setProactiveQuestions(analysis.proactiveQuestions);
       setCaseSummaryForPresentation(analysis.caseSummaryForPresentation);
-      setFollowUpThreads([]);
+      if (analysis.reportKnowledge) {
+        setReportKnowledge(analysis.reportKnowledge);
+      }
+      setActiveOutputTab('diagnosis');
 
       const newStructuredQuestion = { summary: analysis.summary, images: imageUrls };
       setStructuredQuestion(newStructuredQuestion);
@@ -250,9 +409,10 @@ function AiDiagnosisContent() {
         outputData: {
           diagnoses: analysis.diagnoses,
           clinicalAnswer: analysis.clinicalAnswer,
+          reportKnowledge: analysis.reportKnowledge || reportKnowledge || null,
           proactiveQuestions: analysis.proactiveQuestions,
           caseSummaryForPresentation: analysis.caseSummaryForPresentation,
-          followUpThreads: [],
+          followUpThreads: followUpThreads || [],
         },
       };
 
@@ -332,7 +492,6 @@ function AiDiagnosisContent() {
 
   const handleCreatePresentationBridge = () => {
     if (!currentCaseId && !caseSummaryForPresentation && !patientData) return;
-    // Route to content generator with case reference
     if (currentCaseId) {
       router.push(`/content-generator?fromCaseId=${currentCaseId}`);
     } else {
@@ -358,6 +517,8 @@ function AiDiagnosisContent() {
     setAudioDurations({});
     setResults(null);
     setClinicalAnswer(null);
+    setReportKnowledge(null);
+    setActiveOutputTab('diagnosis');
     setProactiveQuestions([]);
     setCaseSummaryForPresentation('');
     setFollowUpThreads([]);
@@ -374,6 +535,9 @@ function AiDiagnosisContent() {
     );
   }
 
+  const isBusy = isLoading || isAnalyzingReport || isConvertingPdf;
+  const hasOutputs = results || clinicalAnswer || reportKnowledge;
+
   return (
     <div className="container mx-auto max-w-5xl px-3 sm:px-4 py-6 sm:py-8 space-y-6 w-full max-w-full overflow-x-hidden">
       {errorMessage && (
@@ -383,7 +547,7 @@ function AiDiagnosisContent() {
               <AlertCircle className="h-5 w-5 text-destructive shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <h4 className="font-semibold text-sm text-destructive">
-                  Diagnosis Generation Issue
+                  Clinical AI Processing Issue
                 </h4>
                 <p className="text-xs text-destructive/90 break-words leading-relaxed">
                   {errorMessage}
@@ -422,7 +586,7 @@ function AiDiagnosisContent() {
                     Gemini API Key Required
                   </h3>
                   <p className="text-xs sm:text-sm text-yellow-700 dark:text-yellow-300">
-                    To activate postgraduate medical analysis and follow-up engines, configure your Gemini API key.
+                    To activate postgraduate medical analysis, report parameter extraction, and slide generation, configure your Gemini API key.
                   </p>
                 </div>
               </div>
@@ -448,10 +612,10 @@ function AiDiagnosisContent() {
                   </div>
                   <CardTitle className="text-lg sm:text-xl font-bold flex items-center gap-2 text-foreground">
                     <BrainCircuit className="h-5 w-5 text-primary" />
-                    Clinical Diagnosis &amp; Workup
+                    Clinical Diagnosis &amp; Report Lab
                   </CardTitle>
                   <CardDescription className="text-xs sm:text-sm text-muted-foreground">
-                    Enter patient vignette, symptoms, lab reports, or upload medical imaging.
+                    Enter clinical vignette, lab findings, or upload PDFs &amp; imaging reports.
                   </CardDescription>
                 </div>
                 <Button variant="ghost" size="icon" onClick={handleNewCase} title="New Case" className="h-8 w-8 rounded-lg hover:bg-muted">
@@ -465,7 +629,7 @@ function AiDiagnosisContent() {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <Label htmlFor="patientData" className="text-xs font-semibold">
-                      Patient Notes / Case Presentation
+                      Patient Notes / Clinical Presentation
                     </Label>
                     <div className="flex items-center gap-1.5">
                       <VoiceInputButton
@@ -484,17 +648,17 @@ function AiDiagnosisContent() {
                     value={patientData}
                     onChange={(e) => setPatientData(e.target.value)}
                     onPaste={handlePaste}
-                    className="min-h-[150px] resize-none text-xs sm:text-sm"
+                    className="min-h-[140px] resize-none text-xs sm:text-sm"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Dictate live speech with the mic icon above, or record / upload an audio memo below to send directly to Gemini.
+                    Tip: PDFs are automatically unpacked into individual page images upon upload.
                   </p>
                 </div>
 
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label className="text-xs font-semibold">
-                      Supporting Files & Audio Memos (ECG, X-Ray, Audio Dictation, Labs)
+                      Reports, PDFs &amp; Audio Dictation (ECG, X-Ray, Lab PDFs, Labs)
                     </Label>
                     <AudioRecorder onAudioRecorded={handleAudioRecorded} />
                   </div>
@@ -517,17 +681,22 @@ function AiDiagnosisContent() {
                     </div>
                   )}
 
-                  {/* Image and Document Previews */}
+                  {/* Image and Document Previews (PDF pages rendered as distinct image cards) */}
                   <div className="flex flex-wrap gap-2 pt-1">
                     {filePreviews.map((preview, index) => {
                       if (isAudioItem(preview, index)) return null;
+                      const fileName = files[index]?.name || `Page ${index + 1}`;
                       return (
-                        <div key={index} className="relative h-16 w-16 overflow-hidden rounded-lg border shadow-xs">
+                        <div key={index} className="relative h-16 w-16 overflow-hidden rounded-lg border shadow-xs group bg-muted/30">
                           <img src={preview} alt={`Report ${index}`} className="h-full w-full object-cover" />
+                          <div className="absolute inset-x-0 bottom-0 bg-black/70 px-1 py-0.5 text-[8px] text-white font-mono truncate">
+                            {fileName}
+                          </div>
                           <button
                             type="button"
                             onClick={() => handleRemoveFile(index)}
-                            className="absolute right-1 top-1 rounded-full bg-black/60 p-0.5 text-white hover:bg-black/80"
+                            className="absolute right-1 top-1 rounded-full bg-black/70 p-0.5 text-white hover:bg-black/90 transition-colors"
+                            aria-label="Remove image"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -535,49 +704,91 @@ function AiDiagnosisContent() {
                       );
                     })}
                     <label className="flex h-16 w-16 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed hover:bg-muted/60 transition-colors">
-                      <Upload className="h-5 w-5 text-muted-foreground" />
-                      <span className="text-[10px] text-muted-foreground mt-0.5">Upload</span>
+                      {isConvertingPdf ? (
+                        <Loader2 className="h-5 w-5 text-primary animate-spin" />
+                      ) : (
+                        <Upload className="h-5 w-5 text-muted-foreground" />
+                      )}
+                      <span className="text-[9px] text-muted-foreground mt-0.5 text-center font-mono">
+                        {isConvertingPdf ? 'PDF...' : 'PDF / Img'}
+                      </span>
                       <input
                         type="file"
                         multiple
                         accept="image/*,application/pdf,audio/*"
                         onChange={handleFileChange}
+                        disabled={isConvertingPdf}
                         className="hidden"
                       />
                     </label>
                   </div>
                 </div>
 
-                <Button
-                  type="submit"
-                  className="w-full h-10 text-xs sm:text-sm font-semibold shadow-xs"
-                  disabled={isLoading || (!patientData.trim() && files.length === 0)}
-                >
-                  {isLoading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      {PROGRESS_MESSAGES[progressStep]}
-                    </>
-                  ) : (
-                    <>
-                      <BrainCircuit className="mr-2 h-4 w-4" />
-                      Generate Diagnosis & Guideline Plan
-                    </>
-                  )}
-                </Button>
-                {isLoading && (
-                  <div className="space-y-1.5">
-                    <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-primary rounded-full transition-all duration-1000 ease-out"
-                        style={{ width: `${((progressStep + 1) / PROGRESS_MESSAGES.length) * 100}%` }}
-                      />
-                    </div>
-                    <p className="text-[10px] text-muted-foreground text-center font-mono">
-                      Step {progressStep + 1} of {PROGRESS_MESSAGES.length}
-                    </p>
+                {/* Dual Action Buttons: Report Parameters vs Full Clinical Diagnosis */}
+                <div className="space-y-2 pt-2 border-t border-border">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {/* Action A: Report Knowledge & Lab Parameter Analysis */}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleAnalyzeReportOnly}
+                      className="h-10 text-xs font-semibold gap-1.5 border-primary/40 hover:bg-primary/10 text-primary"
+                      disabled={isBusy || (!patientData.trim() && files.length === 0)}
+                    >
+                      {isAnalyzingReport ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>Extracting Params...</span>
+                        </>
+                      ) : (
+                        <>
+                          <FlaskConical className="h-3.5 w-3.5" />
+                          <span>Report Parameters</span>
+                        </>
+                      )}
+                    </Button>
+
+                    {/* Action B: Full Comprehensive Clinical Diagnosis */}
+                    <Button
+                      type="submit"
+                      className="h-10 text-xs font-semibold gap-1.5 shadow-xs bg-primary hover:bg-primary/90 text-primary-foreground"
+                      disabled={isBusy || (!patientData.trim() && files.length === 0)}
+                    >
+                      {isLoading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>Diagnosing...</span>
+                        </>
+                      ) : (
+                        <>
+                          <BrainCircuit className="h-3.5 w-3.5" />
+                          <span>Full Diagnosis</span>
+                        </>
+                      )}
+                    </Button>
                   </div>
-                )}
+
+                  {/* Multi-Step Animated Progress Bar */}
+                  {(isLoading || isAnalyzingReport) && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-primary">
+                        <span className="flex items-center gap-1.5">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>{PROGRESS_MESSAGES[progressStep]}</span>
+                        </span>
+                        <span className="font-mono text-[10px]">
+                          {Math.round(((progressStep + 1) / PROGRESS_MESSAGES.length) * 100)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-primary rounded-full transition-all duration-1000 ease-out"
+                          style={{ width: `${((progressStep + 1) / PROGRESS_MESSAGES.length) * 100}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
               </form>
             </CardContent>
           </Card>
@@ -592,7 +803,7 @@ function AiDiagnosisContent() {
                     <span>Presentation Deck Bridge</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Convert this case&apos;s clinical synthesis into a full slide deck without re-uploading images.
+                    Convert this case&apos;s clinical synthesis into a multi-slide deck without re-uploading images.
                   </p>
                 </div>
                 <Button
@@ -615,121 +826,192 @@ function AiDiagnosisContent() {
           )}
         </div>
 
-        {/* Diagnostic Results & Differential Diagnoses */}
+        {/* Right Output Column: Tabbed View for Report Analysis vs Differentials */}
         <div className="lg:col-span-7 space-y-6 w-full max-w-full min-w-0">
-          {results && results.length > 0 && (
-            <div className="space-y-4 w-full max-w-full">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">
-                  Ranked Differential Diagnoses & Pre-Test Likelihood
-                </h3>
-                <span className="text-xs text-muted-foreground shrink-0">{results.length} Conditions Analyzed</span>
-              </div>
-              <div className="space-y-3 w-full max-w-full">
-                {results.map((diag, index) => (
-                  <DiagnosisCard 
-                    key={index} 
-                    diagnosis={diag} 
-                    onExploreTopic={(topic) => router.push(`/content-generator?topic=${encodeURIComponent(topic)}`)}
-                  />
-                ))}
+          {/* Output Switcher Tabs if both results and report knowledge exist */}
+          {hasOutputs && (
+            <div className="flex items-center justify-between gap-2 p-1.5 rounded-xl bg-muted/60 border border-border">
+              <div className="flex items-center gap-1.5 flex-1">
+                {results && results.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveOutputTab('diagnosis')}
+                    className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
+                      activeOutputTab === 'diagnosis'
+                        ? 'bg-card text-foreground shadow-xs border border-border font-bold'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <BrainCircuit className="h-3.5 w-3.5 text-primary" />
+                    <span>Differential Diagnoses ({results.length})</span>
+                  </button>
+                )}
+                {reportKnowledge && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveOutputTab('report')}
+                    className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
+                      activeOutputTab === 'report'
+                        ? 'bg-card text-foreground shadow-xs border border-border font-bold'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <FlaskConical className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      Report Parameters ({reportKnowledge.totalParametersCount || reportKnowledge.categories?.reduce((acc, c) => acc + c.parameters.length, 0) || 0})
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           )}
 
-          {/* Clinical Synthesis & Guideline Protocols */}
-          {clinicalAnswer && (
-            <Card className="border shadow-sm overflow-hidden w-full max-w-full">
-              <CardHeader className="bg-primary/5 border-b p-4 sm:p-6 pb-3">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-base sm:text-lg flex items-center gap-2">
-                    <FileText className="h-5 w-5 text-primary shrink-0" />
-                    <span>Guideline-Directed Management & Synthesis</span>
-                  </CardTitle>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        const emrNote = [
-                          '=== CLINICAL CASE SUMMARY ===' ,
-                          '',
-                          `Case: ${structuredQuestion?.summary || 'Clinical Analysis'}`,
-                          '',
-                          '--- DIFFERENTIAL DIAGNOSES ---',
-                          ...(results || []).slice(0, 5).map((d, i) => `${i + 1}. ${d.diagnosis} (Confidence: ${Math.round(d.confidenceLevel * 100)}%, ${d.lifeThreatCategory || 'Secondary'})`),
-                          '',
-                          '--- CLINICAL SYNTHESIS ---',
-                          clinicalAnswer?.answer || '',
-                          '',
-                          '--- KEY TAKEAWAYS ---',
-                          ...(clinicalAnswer?.keyTakeaways || []).map((t, i) => `${i + 1}. ${t}`),
-                          '',
-                          '--- RECOMMENDED INVESTIGATIONS ---',
-                          ...(results || []).flatMap(d => d.missingInformation?.tests || []).filter((v, i, a) => a.indexOf(v) === i).slice(0, 8).map(t => `• ${t}`),
-                          '',
-                          `Generated: ${new Date().toLocaleString()}`,
-                        ].join('\n');
-                        navigator.clipboard.writeText(emrNote);
-                        toast({ title: 'EMR Note Copied', description: 'Full clinical summary copied to clipboard.' });
-                      }}
-                      className="h-7 px-2 text-[11px] gap-1 text-primary hover:text-primary/80"
-                    >
-                      <ClipboardList className="h-3 w-3" />
-                      <span className="hidden sm:inline">Copy EMR Note</span>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => handleCopy(clinicalAnswer.answer, 'Synthesis')}
-                      className="h-7 w-7 shrink-0"
-                      aria-label="Copy synthesis"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="p-4 sm:p-6 space-y-4 w-full max-w-full overflow-hidden">
-                <div
-                  className="prose prose-sm max-w-none dark:prose-invert text-xs sm:text-sm leading-relaxed break-words overflow-x-auto"
-                  dangerouslySetInnerHTML={{ __html: formatText(clinicalAnswer.answer) }}
-                />
-
-                {clinicalAnswer.reasoning && (
-                  <Accordion type="single" collapsible className="mt-4 pt-2 border-t w-full">
-                    <AccordionItem value="reasoning" className="border-none">
-                      <AccordionTrigger className="py-1 text-xs font-semibold text-muted-foreground hover:text-primary">
-                        <div className="flex items-center gap-2 min-w-0 text-left">
-                          <Lightbulb className="h-4 w-4 shrink-0" />
-                          <span>Detailed Diagnostic & Pathophysiology Breakdown</span>
-                        </div>
-                      </AccordionTrigger>
-                      <AccordionContent>
-                        <div className="mt-2 rounded-xl border border-border bg-muted/40 p-3 sm:p-4 text-xs sm:text-sm leading-relaxed text-muted-foreground break-words overflow-x-auto">
-                          <div
-                            dangerouslySetInnerHTML={{ __html: formatText(clinicalAnswer.reasoning) }}
-                          />
-                        </div>
-                      </AccordionContent>
-                    </AccordionItem>
-                  </Accordion>
-                )}
-              </CardContent>
-            </Card>
+          {/* VIEW A: Report Knowledge Parameter Breakdown */}
+          {reportKnowledge && (activeOutputTab === 'report' || (!results && !clinicalAnswer)) && (
+            <ReportParameterAnalysis
+              data={reportKnowledge}
+              onProceedToDiagnosis={() => handleSubmit()}
+              isProceedingToDiagnosis={isLoading}
+              hasExistingDiagnosis={Boolean(results && results.length > 0)}
+            />
           )}
 
-          {/* Interactive Follow-up Q&A and Proactive Question Engine */}
-          {(results || clinicalAnswer) && (
-            <FollowUpChat
-              proactiveQuestions={proactiveQuestions}
-              threads={followUpThreads}
-              onAskFollowUp={handleAskFollowUp}
-              isLoading={isAskingFollowUp}
-              title="Clinical Blind Spots & Interactive Q&A"
-              description="Proactive questions generated for this case. Click any chip to ask, or type a custom question."
-              sourceContext="diagnosis"
-            />
+          {/* VIEW B: Differential Diagnoses & Clinical Synthesis */}
+          {(activeOutputTab === 'diagnosis' || !reportKnowledge) && (
+            <div className="space-y-6 w-full max-w-full">
+              {results && results.length > 0 && (
+                <div className="space-y-4 w-full max-w-full">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Activity className="h-4 w-4 text-primary" />
+                      <span>Ranked Differential Diagnoses &amp; Pre-Test Likelihood</span>
+                    </h3>
+                    <span className="text-xs text-muted-foreground shrink-0 font-mono">
+                      {results.length} Conditions Analyzed
+                    </span>
+                  </div>
+                  <div className="space-y-3 w-full max-w-full">
+                    {results.map((diag, index) => (
+                      <DiagnosisCard
+                        key={index}
+                        diagnosis={diag}
+                        onExploreTopic={(topic) =>
+                          router.push(`/content-generator?topic=${encodeURIComponent(topic)}`)
+                        }
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {clinicalAnswer && (
+                <Card className="border shadow-sm overflow-hidden w-full max-w-full">
+                  <CardHeader className="bg-primary/5 border-b p-4 sm:p-6 pb-3">
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="text-base sm:text-lg flex items-center gap-2">
+                        <FileText className="h-5 w-5 text-primary shrink-0" />
+                        <span>Guideline-Directed Management &amp; Synthesis</span>
+                      </CardTitle>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            const emrNote = [
+                              '=== CLINICAL CASE SUMMARY ===',
+                              '',
+                              `Case: ${structuredQuestion?.summary || 'Clinical Analysis'}`,
+                              '',
+                              '--- DIFFERENTIAL DIAGNOSES ---',
+                              ...(results || [])
+                                .slice(0, 5)
+                                .map(
+                                  (d, i) =>
+                                    `${i + 1}. ${d.diagnosis} (Confidence: ${Math.round(
+                                      d.confidenceLevel * 100
+                                    )}%, ${d.lifeThreatCategory || 'Secondary'})`
+                                ),
+                              '',
+                              '--- CLINICAL SYNTHESIS ---',
+                              clinicalAnswer?.answer || '',
+                              '',
+                              '--- KEY TAKEAWAYS ---',
+                              ...(clinicalAnswer?.keyTakeaways || []).map((t, i) => `${i + 1}. ${t}`),
+                              '',
+                              '--- RECOMMENDED INVESTIGATIONS ---',
+                              ...(results || [])
+                                .flatMap((d) => d.missingInformation?.tests || [])
+                                .filter((v, i, a) => a.indexOf(v) === i)
+                                .slice(0, 8)
+                                .map((t) => `• ${t}`),
+                              '',
+                              `Generated: ${new Date().toLocaleString()}`,
+                            ].join('\n');
+                            navigator.clipboard.writeText(emrNote);
+                            toast({
+                              title: 'EMR Note Copied',
+                              description: 'Full clinical summary copied to clipboard.',
+                            });
+                          }}
+                          className="h-7 px-2 text-[11px] gap-1 text-primary hover:text-primary/80"
+                        >
+                          <ClipboardList className="h-3 w-3" />
+                          <span className="hidden sm:inline">Copy EMR Note</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleCopy(clinicalAnswer.answer, 'Synthesis')}
+                          className="h-7 w-7 shrink-0"
+                          aria-label="Copy synthesis"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-4 sm:p-6 space-y-4 w-full max-w-full overflow-hidden">
+                    <div
+                      className="prose prose-sm max-w-none dark:prose-invert text-xs sm:text-sm leading-relaxed break-words overflow-x-auto font-sans"
+                      dangerouslySetInnerHTML={{ __html: formatText(clinicalAnswer.answer) }}
+                    />
+
+                    {clinicalAnswer.reasoning && (
+                      <Accordion type="single" collapsible className="mt-4 pt-2 border-t w-full">
+                        <AccordionItem value="reasoning" className="border-none">
+                          <AccordionTrigger className="py-1 text-xs font-semibold text-muted-foreground hover:text-primary">
+                            <div className="flex items-center gap-2 min-w-0 text-left">
+                              <Lightbulb className="h-4 w-4 shrink-0" />
+                              <span>Detailed Diagnostic &amp; Pathophysiology Breakdown</span>
+                            </div>
+                          </AccordionTrigger>
+                          <AccordionContent>
+                            <div className="mt-2 rounded-xl border border-border bg-muted/40 p-3 sm:p-4 text-xs sm:text-sm leading-relaxed text-muted-foreground break-words overflow-x-auto font-sans">
+                              <div
+                                dangerouslySetInnerHTML={{ __html: formatText(clinicalAnswer.reasoning) }}
+                              />
+                            </div>
+                          </AccordionContent>
+                        </AccordionItem>
+                      </Accordion>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Interactive Follow-up Q&A and Proactive Question Engine */}
+              {(results || clinicalAnswer) && (
+                <FollowUpChat
+                  proactiveQuestions={proactiveQuestions}
+                  threads={followUpThreads}
+                  onAskFollowUp={handleAskFollowUp}
+                  isLoading={isAskingFollowUp}
+                  title="Clinical Blind Spots & Interactive Q&A"
+                  description="Proactive questions generated for this case. Click any chip to ask, or type a custom question."
+                  sourceContext="diagnosis"
+                />
+              )}
+            </div>
           )}
         </div>
       </div>

@@ -39,6 +39,7 @@ import { AudioRecorder } from '@/components/AudioRecorder';
 import { AudioPlayerCard } from '@/components/AudioPlayerCard';
 import { FollowUpChat } from '@/components/FollowUpChat';
 import type { RecordedAudio } from '@/hooks/useAudioRecorder';
+import { convertPdfToImages, isPdfFile } from '@/lib/pdf-to-images';
 import Link from 'next/link';
 
 function ContentGeneratorContent() {
@@ -197,13 +198,42 @@ function ContentGeneratorContent() {
     }
   }, [searchParams, user, isConfigured, aiConfig, router, toast, topic, language, audienceMode]);
 
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    if (event.target.files) {
-      const newFiles = Array.from(event.target.files);
-      setImageFiles((prev) => [...prev, ...newFiles]);
-      const newPreviews = newFiles.map((file) => URL.createObjectURL(file));
-      setImagePreviews((prev) => [...prev, ...newPreviews]);
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    if (!event.target.files || event.target.files.length === 0) return;
+    const incomingFiles = Array.from(event.target.files);
+    const processedFiles: File[] = [];
+    const processedPreviews: string[] = [];
+
+    for (const file of incomingFiles) {
+      if (isPdfFile(file)) {
+        toast({
+          title: 'Unpacking PDF Document',
+          description: `Converting "${file.name}" pages into images...`,
+        });
+        try {
+          const pageImages = await convertPdfToImages(file);
+          for (const page of pageImages) {
+            processedFiles.push(page.file);
+            processedPreviews.push(page.dataUrl);
+          }
+          toast({
+            title: 'PDF Unpacked',
+            description: `Converted "${file.name}" into ${pageImages.length} slide image${pageImages.length > 1 ? 's' : ''}.`,
+          });
+        } catch (err) {
+          console.error('PDF conversion failed:', err);
+          processedFiles.push(file);
+          processedPreviews.push(URL.createObjectURL(file));
+        }
+      } else {
+        processedFiles.push(file);
+        processedPreviews.push(URL.createObjectURL(file));
+      }
     }
+
+    setImageFiles((prev) => [...prev, ...processedFiles]);
+    setImagePreviews((prev) => [...prev, ...processedPreviews]);
+    event.target.value = '';
   };
 
   const handleAudioRecorded = (audio: RecordedAudio) => {
@@ -239,7 +269,7 @@ function ContentGeneratorContent() {
     return `Audio Note ${index + 1}`;
   };
 
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+  const handlePaste = async (event: ClipboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     const items = event.clipboardData.items;
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image') !== -1) {
@@ -248,6 +278,22 @@ function ContentGeneratorContent() {
           setImageFiles((prev) => [...prev, file]);
           setImagePreviews((prev) => [...prev, URL.createObjectURL(file)]);
           toast({ title: 'Image Pasted', description: 'Pasted image from clipboard.' });
+          break;
+        }
+      } else if (items[i].type === 'application/pdf') {
+        const file = items[i].getAsFile();
+        if (file) {
+          try {
+            const pageImages = await convertPdfToImages(file);
+            const newFiles = pageImages.map((p) => p.file);
+            const newPreviews = pageImages.map((p) => p.dataUrl);
+            setImageFiles((prev) => [...prev, ...newFiles]);
+            setImagePreviews((prev) => [...prev, ...newPreviews]);
+            toast({ title: 'PDF Pasted', description: `Converted PDF into ${pageImages.length} page images.` });
+          } catch {
+            setImageFiles((prev) => [...prev, file]);
+            setImagePreviews((prev) => [...prev, URL.createObjectURL(file)]);
+          }
           break;
         }
       }

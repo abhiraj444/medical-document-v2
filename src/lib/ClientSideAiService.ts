@@ -1,5 +1,5 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import type { DiagnosisItem, ClinicalAnswerData, Slide, FollowUpThread, AiConfig } from '@/types';
+import type { DiagnosisItem, ClinicalAnswerData, Slide, FollowUpThread, AiConfig, ReportKnowledgeData } from '@/types';
 import type { TargetLanguage, AudienceMode } from '@/context/SettingsContext';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.7-flash';
@@ -481,9 +481,112 @@ export const ClientSideAiService = {
     },
 
     /**
+     * Medical Report Knowledge & Parameter Breakdown Engine:
+     * Parses uploaded lab reports, imaging, vitals, and notes to extract
+     * all parameters with reference ranges, status flags, and deep
+     * 'What If Increased?' and 'What If Decreased?' clinical analyses.
+     */
+    async generateReportKnowledge(
+        apiKeyOrConfig: string | AiConfig,
+        patientData?: string,
+        images?: string[],
+        options?: {
+            language?: TargetLanguage;
+            audienceMode?: AudienceMode;
+        }
+    ): Promise<ReportKnowledgeData> {
+        const language = options?.language || 'english';
+        const audienceMode = options?.audienceMode || 'doctor';
+
+        const prompt = `
+You are a Lead Clinical Pathologist, Laboratory Medicine Specialist, and Medical Educator.
+
+${getLanguageDirective(language)}
+
+${getAudienceDirective(audienceMode)}
+
+Exhaustively analyze all provided medical reports, laboratory panels, diagnostic values, imaging findings (ECG, X-Ray, CT, Ultrasound, Echo), vitals, and clinical dictations in the text or attached images.
+
+Extract EVERY parameter, biomarker, lab value, or measurement found in the report into a highly structured clinical breakdown.
+
+For EACH parameter:
+1. "name": Standard clinical name (e.g. "Hemoglobin", "Troponin I", "Serum Creatinine", "WBC Count", "Ejection Fraction", "Blood Pressure - Systolic", "Potassium", "Platelets", "SGPT / ALT").
+2. "category": Anatomical/system panel (e.g. "Complete Blood Count (CBC)", "Renal Function Panel", "Cardiac Biomarkers & Enzymes", "Electrolytes", "Liver Function Panel", "Lipid Profile", "Imaging & Hemodynamics", "Vitals & Physiological Metrics").
+3. "value": The measured value found in the report (e.g. "8.2", "1.45", "14,500", "55%").
+4. "unit": Unit of measurement (e.g. "g/dL", "ng/mL", "mg/dL", "cells/mcL", "%", "mEq/L", "mmHg").
+5. "referenceRange": Standard normal reference range (e.g. "13.5 - 17.5 g/dL", "< 0.04 ng/mL", "3.5 - 5.0 mEq/L").
+6. "status": Exactly one of: "normal" | "high" | "low" | "critical_high" | "critical_low" | "abnormal" | "borderline".
+7. "interpretation": Precise clinical assessment of what this observed value indicates for this patient.
+8. "whatIfIncreased": ${
+    audienceMode === 'simplified'
+        ? 'First-principles explanation of what causes this number to go up, what happens inside the body when it is too high, and what symptoms or problems might occur.'
+        : 'Deep pathophysiology, differential diagnoses, etiologies (e.g. renal failure, hemolysis, ischemia, endocrinopathies), and clinical risks if this parameter increases/is elevated.'
+}
+9. "whatIfDecreased": ${
+    audienceMode === 'simplified'
+        ? 'First-principles explanation of what causes this number to drop, what happens inside the body when it is too low, and what symptoms or problems might occur.'
+        : 'Deep pathophysiology, differential diagnoses, etiologies (e.g. blood loss, malabsorption, marrow suppression, dilution), and clinical risks if this parameter decreases/is low.'
+}
+
+**Required Output Schema:**
+Return a single, strictly valid JSON object:
+{
+  "reportType": "Title describing the panels (e.g., Complete Hemogram, Cardiac Enzymes & Renal Panel)",
+  "patientOverview": "Concise 1-2 sentence overview of the patient status reflected across these findings",
+  "sampleDateOrInfo": "Date or specimen source if visible, otherwise null",
+  "totalParametersCount": 12,
+  "abnormalParametersCount": 3,
+  "criticalAlerts": [
+    "Critical alert 1 if any life-threatening value exists (e.g., Critical Troponin I elevation indicating acute myocardial injury)"
+  ],
+  "keyClinicalHighlights": [
+    "Highlight 1: Summary of the most significant abnormal finding and its clinical meaning",
+    "Highlight 2: Compensatory or associated findings",
+    "Highlight 3: Crucial baseline or normal finding to note"
+  ],
+  "categories": [
+    {
+      "categoryName": "Category Name (e.g. Complete Blood Count)",
+      "parameters": [
+        {
+          "name": "Hemoglobin",
+          "category": "Complete Blood Count",
+          "value": "8.2",
+          "unit": "g/dL",
+          "referenceRange": "13.5 - 17.5 g/dL",
+          "status": "low",
+          "interpretation": "Moderate normocytic anemia requiring evaluation for blood loss or marrow suppression.",
+          "whatIfIncreased": "...",
+          "whatIfDecreased": "..."
+        }
+      ]
+    }
+  ]
+}
+
+${patientData ? `\nPatient Notes & Data:\n${patientData}` : ''}
+`;
+
+        const text = await executeAiPrompt(apiKeyOrConfig, prompt, images);
+
+        const fallback: ReportKnowledgeData = {
+            reportType: 'Clinical Diagnostic Report',
+            patientOverview: 'Report parameters extracted and analyzed.',
+            totalParametersCount: 0,
+            abnormalParametersCount: 0,
+            categories: [],
+            keyClinicalHighlights: ['Review the uploaded report documents for detailed parameters.'],
+        };
+
+        const parsed = parseAiJson<ReportKnowledgeData>(text, fallback);
+        return parsed;
+    },
+
+    /**
      * Master AI Diagnosis Generator:
      * Supports both Clinical/Doctor mode and Simplified First-Principles mode,
      * in English or Hinglish with strict language enforcement.
+     * Also extracts structured report knowledge if medical documents/labs are attached.
      */
     async generateComprehensiveDiagnosis(
         apiKeyOrConfig: string | AiConfig,
@@ -499,6 +602,7 @@ export const ClientSideAiService = {
         summary: string;
         proactiveQuestions: string[];
         caseSummaryForPresentation: string;
+        reportKnowledge?: ReportKnowledgeData | null;
     }> {
         const language = options?.language || 'english';
         const audienceMode = options?.audienceMode || 'doctor';
@@ -580,7 +684,33 @@ Return a single, strictly valid JSON object matching this structure:
             : 'High-yield follow-up question 4 regarding board-relevant differential distinctions'
     }"
   ],
-  "caseSummaryForPresentation": "A dense, structured synthesis combining presentation, key findings, provisional diagnoses, and mechanism. This will be used directly as text context to generate educational slide decks without re-sending raw image files."
+  "caseSummaryForPresentation": "A dense, structured synthesis combining presentation, key findings, provisional diagnoses, and mechanism. This will be used directly as text context to generate educational slide decks without re-sending raw image files.",
+  "reportKnowledge": {
+    "reportType": "Title of any attached report/panel or null if pure vignette",
+    "patientOverview": "Brief laboratory/imaging overview",
+    "totalParametersCount": 0,
+    "abnormalParametersCount": 0,
+    "criticalAlerts": [],
+    "keyClinicalHighlights": [],
+    "categories": [
+      {
+        "categoryName": "Category Name",
+        "parameters": [
+          {
+            "name": "Parameter Name",
+            "category": "Category",
+            "value": "Value",
+            "unit": "Unit",
+            "referenceRange": "Ref Range",
+            "status": "normal" | "high" | "low" | "critical_high" | "critical_low" | "abnormal",
+            "interpretation": "Interpretation",
+            "whatIfIncreased": "Clinical explanation if increased",
+            "whatIfDecreased": "Clinical explanation if decreased"
+          }
+        ]
+      }
+    ]
+  }
 }
 
 ${patientData ? `\nPatient Data & Clinical Notes:\n${patientData}` : ''}
@@ -609,6 +739,7 @@ ${patientData ? `\nPatient Data & Clinical Notes:\n${patientData}` : ''}
                 'What are the guideline-directed treatment protocols?',
             ],
             caseSummaryForPresentation: patientData || 'Clinical Case',
+            reportKnowledge: null as ReportKnowledgeData | null,
         };
 
         const parsed = parseAiJson(text, fallback);
@@ -620,6 +751,7 @@ ${patientData ? `\nPatient Data & Clinical Notes:\n${patientData}` : ''}
             proactiveQuestions: parsed.proactiveQuestions || fallback.proactiveQuestions,
             caseSummaryForPresentation:
                 parsed.caseSummaryForPresentation || parsed.summary || patientData || 'Case study details',
+            reportKnowledge: parsed.reportKnowledge && parsed.reportKnowledge.categories && parsed.reportKnowledge.categories.length > 0 ? parsed.reportKnowledge : null,
         };
     },
 

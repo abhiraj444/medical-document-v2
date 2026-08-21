@@ -73,6 +73,36 @@ export interface DiagnosisItem {
     lifeThreatCategory?: 'Emergent' | 'Urgent' | 'Secondary';
 }
 
+export type ParameterStatus = 'normal' | 'high' | 'low' | 'critical_high' | 'critical_low' | 'abnormal' | 'borderline';
+
+export interface ReportParameter {
+    name: string;
+    category: string;
+    value: string;
+    unit?: string;
+    referenceRange?: string;
+    status: ParameterStatus;
+    interpretation: string;
+    whatIfIncreased: string;
+    whatIfDecreased: string;
+}
+
+export interface ReportCategoryGroup {
+    categoryName: string;
+    parameters: ReportParameter[];
+}
+
+export interface ReportKnowledgeData {
+    reportType?: string;
+    patientOverview?: string;
+    sampleDateOrInfo?: string;
+    totalParametersCount: number;
+    abnormalParametersCount: number;
+    categories: ReportCategoryGroup[];
+    keyClinicalHighlights: string[];
+    criticalAlerts?: string[];
+}
+
 export interface ClinicalAnswerData {
     answer: string;
     reasoning?: string;
@@ -99,6 +129,7 @@ export interface DiagnosisCase extends BaseCase {
     outputData: {
         diagnoses: DiagnosisItem[];
         clinicalAnswer: ClinicalAnswerData | null;
+        reportKnowledge?: ReportKnowledgeData | null;
         proactiveQuestions?: string[];
         caseSummaryForPresentation?: string;
         followUpThreads?: FollowUpThread[];
