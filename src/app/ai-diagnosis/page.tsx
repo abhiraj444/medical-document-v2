@@ -67,6 +67,7 @@ function AiDiagnosisContent() {
   const [clinicalAnswer, setClinicalAnswer] = useState<ClinicalAnswerData | null>(null);
   const [reportKnowledge, setReportKnowledge] = useState<ReportKnowledgeData | null>(null);
   const [activeOutputTab, setActiveOutputTab] = useState<'diagnosis' | 'report'>('diagnosis');
+  const [proactiveQuestions, setProactiveQuestions] = useState<string[]>([]);
   const [audioDurations, setAudioDurations] = useState<Record<number, number>>({});
   const [audioTranscripts, setAudioTranscripts] = useState<Record<number, string>>({});
   const [transcribingAudioIndices, setTranscribingAudioIndices] = useState<Set<number>>(new Set());

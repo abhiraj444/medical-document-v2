@@ -17,6 +17,7 @@ export interface LocalCase {
     question?: string | null;
     images?: string[];
     topic?: string | null;
+    fromDiagnosisCaseId?: string;
   };
   outputDataUrl?: string; // Local path to JSON
   outputData?: any; // Direct storage for simplicity in local mode

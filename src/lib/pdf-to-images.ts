@@ -60,7 +60,8 @@ export async function convertPdfToImages(pdfFile: File, scale = 1.6): Promise<Pd
     await page.render({
       canvasContext: context,
       viewport,
-    }).promise;
+      canvas,
+    } as any).promise;
 
     const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 

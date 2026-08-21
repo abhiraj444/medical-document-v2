@@ -135,7 +135,7 @@ export function SlideEditor({
   const [isPresenting, setIsPresenting] = useState(false);
   const [presentingIndex, setPresentingIndex] = useState(0);
   const { toast } = useToast();
-  const { apiKey } = useSettings();
+  const { apiKey, aiConfig, isConfigured, language, audienceMode } = useSettings();
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
