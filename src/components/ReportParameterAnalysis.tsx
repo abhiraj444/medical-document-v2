@@ -229,15 +229,23 @@ export function ReportParameterAnalysis({
 
       currentY += 23;
 
-      // Report Overview Box
+      // Report Overview Box with dynamic height
+      doc.setFont('NotoSans', 'normal');
+      doc.setFontSize(8);
+      let overviewLines: string[] = [];
+      if (data.patientOverview) {
+        overviewLines = doc.splitTextToSize(`Overview: ${data.patientOverview}`, contentWidth - 10);
+      }
+      const overviewHeight = Math.max(overviewLines.length * 4.2 + (data.patientOverview ? 16 : 14), 16);
+
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(margin, currentY, contentWidth, data.patientOverview ? 24 : 16, 2, 2, 'FD');
+      doc.roundedRect(margin, currentY, contentWidth, overviewHeight, 2, 2, 'FD');
 
       doc.setFont('NotoSans', 'bold');
       doc.setFontSize(11);
       doc.setTextColor(15, 23, 42);
-      doc.text(data.reportType || 'Clinical Diagnostic Report', margin + 4, currentY + 6);
+      doc.text(data.reportType || 'Clinical Diagnostic Report', margin + 4, currentY + 5.5);
 
       doc.setFont('NotoSans', 'normal');
       doc.setFontSize(8.5);
@@ -245,31 +253,39 @@ export function ReportParameterAnalysis({
       doc.text(
         `Total Parameters: ${allParameters.length}    |    Out of Range / Abnormal: ${data.abnormalParametersCount || 0}`,
         margin + 4,
-        currentY + 11
+        currentY + 10.5
       );
 
-      if (data.patientOverview) {
+      if (overviewLines.length > 0) {
+        doc.setFont('NotoSans', 'normal');
         doc.setFontSize(8);
-        const overviewLines = doc.splitTextToSize(`Overview: ${data.patientOverview}`, contentWidth - 8);
-        doc.text(overviewLines, margin + 4, currentY + 16);
-        currentY += 28;
-      } else {
-        currentY += 20;
+        doc.setTextColor(51, 65, 85);
+        doc.text(overviewLines, margin + 4, currentY + 15.5);
       }
+
+      currentY += overviewHeight + 4;
 
       // Critical Alerts if any
       if (data.criticalAlerts && data.criticalAlerts.length > 0) {
+        doc.setFont('NotoSans', 'bold');
+        doc.setFontSize(8);
+        const alertText = data.criticalAlerts.join(' • ');
+        const alertLines = doc.splitTextToSize(`CRITICAL ALERTS: ${alertText}`, contentWidth - 12);
+        const alertHeight = alertLines.length * 4.4 + 7;
+
+        if (currentY + alertHeight > pageHeight - margin - 15) {
+          doc.addPage();
+          currentY = margin;
+        }
+
         doc.setFillColor(254, 242, 242);
         doc.setDrawColor(252, 165, 165);
-        const alertText = data.criticalAlerts.join(' • ');
-        const alertLines = doc.splitTextToSize(`CRITICAL ALERTS: ${alertText}`, contentWidth - 8);
-        const alertHeight = alertLines.length * 4.5 + 6;
-
         doc.roundedRect(margin, currentY, contentWidth, alertHeight, 1.5, 1.5, 'FD');
+
         doc.setTextColor(185, 28, 28);
         doc.setFont('NotoSans', 'bold');
-        doc.setFontSize(8.5);
-        doc.text(alertLines, margin + 4, currentY + 5);
+        doc.setFontSize(8);
+        doc.text(alertLines, margin + 5, currentY + 4.8);
 
         currentY += alertHeight + 4;
       }
@@ -286,9 +302,9 @@ export function ReportParameterAnalysis({
         doc.setFontSize(8);
         doc.setTextColor(51, 65, 85);
         data.keyClinicalHighlights.forEach((highlight) => {
-          const lines = doc.splitTextToSize(`• ${highlight}`, contentWidth - 4);
+          const lines = doc.splitTextToSize(`• ${highlight}`, contentWidth - 8);
           doc.text(lines, margin + 2, currentY);
-          currentY += lines.length * 3.8 + 1;
+          currentY += lines.length * 3.8 + 1.2;
         });
         currentY += 3;
       }
@@ -362,36 +378,39 @@ export function ReportParameterAnalysis({
       currentY += 6;
 
       allParameters.forEach((param, index) => {
-        if (currentY > pageHeight - 35) {
+        doc.setFont('NotoSans', 'bold');
+        doc.setFontSize(8.5);
+        const headerText = `${index + 1}. ${param.name} (${param.category}) — Observed: ${param.value} ${param.unit || ''} [${param.status.toUpperCase().replace('_', ' ')}]`;
+        const headerLines = doc.splitTextToSize(headerText, contentWidth - 8);
+        const headerBoxHeight = headerLines.length * 4.4 + 4;
+
+        if (currentY + headerBoxHeight + 20 > pageHeight - margin - 10) {
           doc.addPage();
           currentY = margin;
         }
 
-        // Parameter Header Box
+        // Parameter Header Box with auto-wrapping
         doc.setFillColor(241, 245, 249);
-        doc.roundedRect(margin, currentY, contentWidth, 7, 1, 1, 'F');
+        doc.roundedRect(margin, currentY, contentWidth, headerBoxHeight, 1, 1, 'F');
         doc.setFont('NotoSans', 'bold');
         doc.setFontSize(8.5);
         doc.setTextColor(15, 23, 42);
-        doc.text(
-          `${index + 1}. ${param.name} (${param.category}) — Observed: ${param.value} ${param.unit || ''} [${param.status.toUpperCase().replace('_', ' ')}]`,
-          margin + 3,
-          currentY + 4.8
-        );
-        currentY += 9;
+        doc.text(headerLines, margin + 4, currentY + 4.2);
+        currentY += headerBoxHeight + 2;
 
         // What if Increased
         if (param.whatIfIncreased) {
           doc.setFont('NotoSans', 'bold');
           doc.setFontSize(7.5);
           doc.setTextColor(185, 28, 28);
-          doc.text('▲ What if Increased / Elevated:', margin + 3, currentY);
+          doc.text('▲ What if Increased / Elevated:', margin + 4, currentY);
           currentY += 3.8;
 
           doc.setFont('NotoSans', 'normal');
+          doc.setFontSize(7.5);
           doc.setTextColor(51, 65, 85);
-          const incLines = doc.splitTextToSize(param.whatIfIncreased, contentWidth - 8);
-          if (currentY + incLines.length * 3.5 > pageHeight - margin) {
+          const incLines = doc.splitTextToSize(param.whatIfIncreased, contentWidth - 10);
+          if (currentY + incLines.length * 3.5 > pageHeight - margin - 5) {
             doc.addPage();
             currentY = margin;
           }
@@ -401,20 +420,21 @@ export function ReportParameterAnalysis({
 
         // What if Decreased
         if (param.whatIfDecreased) {
-          if (currentY > pageHeight - 20) {
+          if (currentY + 15 > pageHeight - margin - 5) {
             doc.addPage();
             currentY = margin;
           }
           doc.setFont('NotoSans', 'bold');
           doc.setFontSize(7.5);
           doc.setTextColor(37, 99, 235);
-          doc.text('▼ What if Decreased / Low:', margin + 3, currentY);
+          doc.text('▼ What if Decreased / Low:', margin + 4, currentY);
           currentY += 3.8;
 
           doc.setFont('NotoSans', 'normal');
+          doc.setFontSize(7.5);
           doc.setTextColor(51, 65, 85);
-          const decLines = doc.splitTextToSize(param.whatIfDecreased, contentWidth - 8);
-          if (currentY + decLines.length * 3.5 > pageHeight - margin) {
+          const decLines = doc.splitTextToSize(param.whatIfDecreased, contentWidth - 10);
+          if (currentY + decLines.length * 3.5 > pageHeight - margin - 5) {
             doc.addPage();
             currentY = margin;
           }
