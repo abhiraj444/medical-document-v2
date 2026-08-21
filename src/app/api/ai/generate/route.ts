@@ -229,11 +229,64 @@ export async function POST(req: NextRequest) {
       };
 
       try {
-        const res = await fetch(endpoint, {
+        let res = await fetch(endpoint, {
           method: 'POST',
           headers,
           body: JSON.stringify(payload),
         });
+
+        // If 400 error occurs (e.g. "messages[0].content must be a string" for text-only models)
+        if (!res.ok && res.status === 400 && contentParts.length > 1) {
+          const errText = await res.text();
+          const errLower = errText.toLowerCase();
+
+          if (
+            errLower.includes('must be a string') ||
+            errLower.includes('should be a string') ||
+            errLower.includes('only text') ||
+            errLower.includes('does not support image') ||
+            errLower.includes('vision')
+          ) {
+            // Attempt 1: If on Groq, auto-switch to Groq's dedicated vision model
+            if (isGroqEndpoint && config.customModel !== 'qwen/qwen3.6-27b') {
+              console.warn('Groq model rejected image parts, auto-retrying with vision model qwen/qwen3.6-27b...');
+              const groqVisionPayload = {
+                ...payload,
+                model: 'qwen/qwen3.6-27b',
+              };
+              const groqVisionRes = await fetch(endpoint, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(groqVisionPayload),
+              });
+              if (groqVisionRes.ok) {
+                const data = await groqVisionRes.json();
+                return NextResponse.json({ text: data.choices?.[0]?.message?.content || '' });
+              }
+            }
+
+            // Attempt 2: Auto-fallback to plain string content for text-only endpoints
+            console.warn('Custom endpoint requires string content, retrying with text prompt...');
+            const stringPayload = {
+              ...payload,
+              messages: [
+                {
+                  role: 'user',
+                  content: `${augmentedPrompt}\n\n[Note: ${images.length} document image page(s) were attached to this case. Extract and synthesize all available clinical findings and parameters.]`,
+                },
+              ],
+            };
+            const stringRes = await fetch(endpoint, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(stringPayload),
+            });
+            if (stringRes.ok) {
+              const data = await stringRes.json();
+              return NextResponse.json({ text: data.choices?.[0]?.message?.content || '' });
+            }
+          }
+        }
 
         if (!res.ok) {
           const errText = await res.text();

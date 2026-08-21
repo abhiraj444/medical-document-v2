@@ -21,7 +21,7 @@ export function isPdfFile(item: File | string): boolean {
  * Converts a PDF File into an array of individual high-resolution JPEG image files and data URLs.
  * Every page is rendered separately so it can be viewed as an image and sent to vision AI models.
  */
-export async function convertPdfToImages(pdfFile: File, scale = 2.0): Promise<PdfPageImage[]> {
+export async function convertPdfToImages(pdfFile: File, scale = 1.6): Promise<PdfPageImage[]> {
   if (typeof window === 'undefined') {
     throw new Error('PDF conversion can only run in a browser environment.');
   }
@@ -62,7 +62,7 @@ export async function convertPdfToImages(pdfFile: File, scale = 2.0): Promise<Pd
       viewport,
     }).promise;
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 
     // Convert dataUrl to a standard File object
     const byteString = atob(dataUrl.split(',')[1]);
