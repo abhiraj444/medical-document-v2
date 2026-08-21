@@ -388,6 +388,21 @@ export const EnhancedSlideRenderer: React.FC<EnhancedSlideRendererProps> = ({
           : 'border-border shadow-xs hover:border-border/90 hover:shadow-sm'
       } w-full max-w-full`}
     >
+      {/* Active AI Modification Loading Overlay */}
+      {isLoading && (
+        <div className="absolute inset-0 z-40 bg-background/90 backdrop-blur-xs rounded-2xl flex flex-col items-center justify-center p-6 border-2 border-primary/60 animate-in fade-in duration-200">
+          <div className="p-3.5 rounded-full bg-primary/15 border border-primary/30 text-primary mb-3 shadow-xs">
+            <Loader2 className="h-7 w-7 animate-spin text-primary" />
+          </div>
+          <h4 className="text-base font-bold text-foreground font-sans text-center">
+            Synthesizing Clinical Depth &amp; Evidence...
+          </h4>
+          <p className="text-xs text-muted-foreground mt-1.5 text-center max-w-md leading-relaxed">
+            AI is enriching pathophysiology, clinical pearls, guideline staging, and pharmacology details for this slide.
+          </p>
+        </div>
+      )}
+
       {/* Top Slide Header Notebook Ruler */}
       <div className="h-1.5 w-full bg-gradient-to-r from-primary/40 via-amber-400/40 to-emerald-500/40" />
 

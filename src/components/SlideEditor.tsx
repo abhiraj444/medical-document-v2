@@ -625,7 +625,13 @@ export function SlideEditor({
             </div>
 
             {selectedIndices.length > 0 && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {isModifying && (
+                  <span className="flex items-center gap-1.5 text-xs text-primary font-bold animate-pulse px-2 py-0.5 rounded-md bg-primary/10 border border-primary/20">
+                    <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                    <span>Enriching {selectedIndices.length} slide{selectedIndices.length > 1 ? 's' : ''}...</span>
+                  </span>
+                )}
                 <Button
                   variant="outline"
                   size="sm"

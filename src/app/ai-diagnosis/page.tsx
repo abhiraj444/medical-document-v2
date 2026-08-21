@@ -66,8 +66,9 @@ function AiDiagnosisContent() {
   const [clinicalAnswer, setClinicalAnswer] = useState<ClinicalAnswerData | null>(null);
   const [reportKnowledge, setReportKnowledge] = useState<ReportKnowledgeData | null>(null);
   const [activeOutputTab, setActiveOutputTab] = useState<'diagnosis' | 'report'>('diagnosis');
-  const [proactiveQuestions, setProactiveQuestions] = useState<string[]>([]);
   const [audioDurations, setAudioDurations] = useState<Record<number, number>>({});
+  const [audioTranscripts, setAudioTranscripts] = useState<Record<number, string>>({});
+  const [transcribingAudioIndices, setTranscribingAudioIndices] = useState<Set<number>>(new Set());
   const [caseSummaryForPresentation, setCaseSummaryForPresentation] = useState<string>('');
   const [followUpThreads, setFollowUpThreads] = useState<FollowUpThread[]>([]);
   const [structuredQuestion, setStructuredQuestion] = useState<StructuredQuestion | null>(null);
@@ -203,17 +204,51 @@ function AiDiagnosisContent() {
     event.target.value = '';
   };
 
-  const handleAudioRecorded = (audio: RecordedAudio) => {
+  const handleAudioRecorded = async (audio: RecordedAudio) => {
     const newIndex = files.length;
     setFiles((prev) => [...prev, audio.file]);
-    setFilePreviews((prev) => [...prev, audio.dataUri || audio.url]);
+    const audioSrc = audio.dataUri || audio.url;
+    setFilePreviews((prev) => [...prev, audioSrc]);
     if (audio.duration && audio.duration > 0) {
       setAudioDurations((prev) => ({ ...prev, [newIndex]: Math.round(audio.duration) }));
     }
+
     toast({
       title: 'Voice Memo Attached',
-      description: `Attached ${audio.fileName} (${audio.duration}s). Ready for AI analysis!`,
+      description: `Attached ${audio.fileName} (${audio.duration}s). Transcribing speech to text...`,
     });
+
+    // Auto-transcribe audio memo to text using AI Whisper/Gemini
+    if (isConfigured && audioSrc) {
+      setTranscribingAudioIndices((prev) => new Set(prev).add(newIndex));
+      try {
+        const transcript = await ClientSideAiService.transcribeAudio(
+          aiConfig,
+          audioSrc,
+          audio.file.type || 'audio/webm'
+        );
+        if (transcript) {
+          setAudioTranscripts((prev) => ({ ...prev, [newIndex]: transcript }));
+          setPatientData((prev) =>
+            prev.trim()
+              ? `${prev.trim()}\n\n[Voice Dictation]:\n"${transcript}"`
+              : `[Voice Dictation]:\n"${transcript}"`
+          );
+          toast({
+            title: 'Voice Memo Transcribed',
+            description: 'Transcribed speech text added directly to clinical notes!',
+          });
+        }
+      } catch (err) {
+        console.warn('Audio auto-transcription failed:', err);
+      } finally {
+        setTranscribingAudioIndices((prev) => {
+          const next = new Set(prev);
+          next.delete(newIndex);
+          return next;
+        });
+      }
+    }
   };
 
   const handleRemoveFile = (indexToRemove: number) => {
@@ -674,6 +709,11 @@ function AiDiagnosisContent() {
                             src={preview}
                             fileName={getFileName(preview, index)}
                             duration={audioDurations[index]}
+                            transcript={audioTranscripts[index]}
+                            isTranscribing={transcribingAudioIndices.has(index)}
+                            onInsertTranscript={(t) =>
+                              setPatientData((prev) => (prev ? `${prev}\n\n"${t}"` : `"${t}"`))
+                            }
                             onRemove={() => handleRemoveFile(index)}
                           />
                         );

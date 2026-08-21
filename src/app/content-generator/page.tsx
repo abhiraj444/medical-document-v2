@@ -63,6 +63,8 @@ function ContentGeneratorContent() {
   const [usedTopics, setUsedTopics] = useState<string[]>([]);
   const [suggestedTopics, setSuggestedTopics] = useState<string[]>([]);
   const [audioDurations, setAudioDurations] = useState<Record<number, number>>({});
+  const [audioTranscripts, setAudioTranscripts] = useState<Record<number, string>>({});
+  const [transcribingAudioIndices, setTranscribingAudioIndices] = useState<Set<number>>(new Set());
 
   const processedFromCaseRef = useRef<string | null>(null);
   const loadedCaseIdRef = useRef<string | null>(null);
@@ -236,17 +238,51 @@ function ContentGeneratorContent() {
     event.target.value = '';
   };
 
-  const handleAudioRecorded = (audio: RecordedAudio) => {
+  const handleAudioRecorded = async (audio: RecordedAudio) => {
     const newIndex = imageFiles.length;
     setImageFiles((prev) => [...prev, audio.file]);
-    setImagePreviews((prev) => [...prev, audio.dataUri || audio.url]);
+    const audioSrc = audio.dataUri || audio.url;
+    setImagePreviews((prev) => [...prev, audioSrc]);
     if (audio.duration && audio.duration > 0) {
       setAudioDurations((prev) => ({ ...prev, [newIndex]: Math.round(audio.duration) }));
     }
+
     toast({
       title: 'Voice Note Attached',
-      description: `Attached ${audio.fileName} (${audio.duration}s). Ready to send to Gemini!`,
+      description: `Attached ${audio.fileName} (${audio.duration}s). Transcribing speech to text...`,
     });
+
+    // Auto-transcribe audio memo to text using AI Whisper/Gemini
+    if (isConfigured && audioSrc) {
+      setTranscribingAudioIndices((prev) => new Set(prev).add(newIndex));
+      try {
+        const transcript = await ClientSideAiService.transcribeAudio(
+          aiConfig,
+          audioSrc,
+          audio.file.type || 'audio/webm'
+        );
+        if (transcript) {
+          setAudioTranscripts((prev) => ({ ...prev, [newIndex]: transcript }));
+          setQuestion((prev) =>
+            prev.trim()
+              ? `${prev.trim()}\n\n[Voice Dictation]:\n"${transcript}"`
+              : `[Voice Dictation]:\n"${transcript}"`
+          );
+          toast({
+            title: 'Voice Note Transcribed',
+            description: 'Transcribed speech text added directly to slide inquiry!',
+          });
+        }
+      } catch (err) {
+        console.warn('Audio auto-transcription failed in content-generator:', err);
+      } finally {
+        setTranscribingAudioIndices((prev) => {
+          const next = new Set(prev);
+          next.delete(newIndex);
+          return next;
+        });
+      }
+    }
   };
 
   const handleRemoveImage = (indexToRemove: number) => {
@@ -747,6 +783,11 @@ function ContentGeneratorContent() {
                               src={preview}
                               fileName={getAudioFileName(preview, index)}
                               duration={audioDurations[index]}
+                              transcript={audioTranscripts[index]}
+                              isTranscribing={transcribingAudioIndices.has(index)}
+                              onInsertTranscript={(t) =>
+                                setQuestion((prev) => (prev ? `${prev}\n\n"${t}"` : `"${t}"`))
+                              }
                               onRemove={() => handleRemoveImage(index)}
                             />
                           );

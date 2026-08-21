@@ -1208,32 +1208,187 @@ Format:
         });
     },
 
+    /**
+     * AI Speech-to-Text Transcription for Voice Dictation & Audio Notes:
+     * Transcribes audio memos using Groq Whisper or Gemini before sending
+     * to ensure 100% compatibility with all text and multimodal LLM providers.
+     */
+    async transcribeAudio(
+        apiKeyOrConfig: string | AiConfig,
+        audioDataUriOrBase64: string,
+        mimeType = 'audio/webm'
+    ): Promise<string> {
+        const config = resolveAiConfig(apiKeyOrConfig);
+
+        // 1. Try server-side transcription route
+        try {
+            const res = await fetch('/api/ai/transcribe', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    audioData: audioDataUriOrBase64,
+                    mimeType,
+                    config,
+                }),
+            });
+
+            if (res.ok) {
+                const data = await res.json();
+                if (data.transcript) {
+                    return data.transcript;
+                }
+            }
+        } catch (err) {
+            console.warn('Server audio transcription route failed, trying direct client path:', err);
+        }
+
+        // 2. Direct Gemini audio transcription fallback
+        try {
+            const cleanBase64 = audioDataUriOrBase64.includes('base64,')
+                ? audioDataUriOrBase64.split('base64,')[1]
+                : audioDataUriOrBase64;
+
+            const apiKey = config.geminiApiKey || config.apiKey || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '';
+            if (!apiKey) {
+                throw new Error('API key is missing for audio transcription.');
+            }
+
+            const genAI = new GoogleGenerativeAI(apiKey);
+            const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+            const result = await model.generateContent([
+                {
+                    inlineData: {
+                        data: cleanBase64,
+                        mimeType: mimeType || 'audio/webm',
+                    },
+                },
+                'Transcribe this clinical voice dictation verbatim. Output ONLY the transcribed text.',
+            ]);
+
+            return result.response.text().trim();
+        } catch (fallbackErr: any) {
+            console.error('Direct audio transcription failed:', fallbackErr);
+            throw new Error(fallbackErr?.message || 'Failed to transcribe audio note.');
+        }
+    },
+
+    /**
+     * Targeted Slide Modification & Depth Expansion:
+     * Only modifies the specified selected slides to guarantee 100% reliability,
+     * deep clinical tables, pearls, and staging, and merges them back cleanly.
+     */
     async modifySlides(
         apiKeyOrConfig: string | AiConfig,
         input: {
-            slides: any[];
+            slides: Slide[];
             selectedIndices: number[];
-            action: string;
+            action: 'replace_content' | 'expand_selected' | string;
             language?: TargetLanguage;
             audienceMode?: AudienceMode;
         }
-    ) {
+    ): Promise<Slide[]> {
         const language = input.language || 'english';
         const audienceMode = input.audienceMode || 'doctor';
 
+        if (!input.selectedIndices || input.selectedIndices.length === 0) {
+            return input.slides;
+        }
+
+        // Extract ONLY the slides to be modified
+        const targetSlides = input.selectedIndices
+            .map((idx) => ({
+                originalIndex: idx,
+                slide: input.slides[idx],
+            }))
+            .filter((item) => Boolean(item.slide));
+
+        if (targetSlides.length === 0) {
+            return input.slides;
+        }
+
+        const isExpand = input.action === 'expand_selected';
+
         const prompt = `
+You are a Distinguished Medical Professor and Curriculum Director modifying specific medical presentation slides.
+
 ${getLanguageDirective(language)}
 
 ${getAudienceDirective(audienceMode)}
 
-Modify the following presentation slides based on the action: ${input.action}.
-Selected indices: ${input.selectedIndices.join(', ')}
-Current slides: ${JSON.stringify(input.slides)}
+**Action to perform on target slides:** ${isExpand ? 'EXPAND DEPTH & CLINICAL DETAIL' : 'RE-SYNTHESIZE & REFRESH CONTENT'}
 
-Output the COMPLETE array of all slides (modified and unmodified) in valid JSON in ${language.toUpperCase()}.
+**Target Slides to Modify (${targetSlides.length} slide${targetSlides.length > 1 ? 's' : ''}):**
+${JSON.stringify(
+    targetSlides.map((t) => ({
+        originalIndex: t.originalIndex,
+        title: t.slide.title,
+        currentContent: t.slide.content,
+        currentSummary: t.slide.summary,
+    }))
+)}
+
+**Core Instructions:**
+1. ${
+    isExpand
+        ? `EXPAND the clinical depth of each target slide significantly. Add:
+           - In-depth cellular/hemodynamic pathophysiology, clinical staging criteria, or drug dosing/contraindications.
+           - At least ONE dedicated clinical comparison/diagnostic criteria TABLE with clear column headers (e.g. Parameter vs Value vs Clinical Action, Drug vs Mechanism vs Dosing) with real medical values.
+           - 2-3 new high-yield clinical pearls and 2-3 proactive Viva/Board questions.
+           - An updated 1-2 sentence executive summary.`
+        : `RE-SYNTHESIZE each target slide with a fresh clinical perspective, structured bullet points, clear medical tables, updated summary, and new pearls.`
+}
+2. For ${
+    audienceMode === 'simplified'
+        ? 'Simplified mode: Use intuitive real-world mechanical/biological analogies and clear cause-and-effect breakdowns.'
+        : 'Doctor mode: Provide rigorous postgraduate-level evidence-based precision and guideline citations (ACC/AHA, ESC, KDIGO, GOLD).'
+}
+3. In tables, EVERY row's "cells" array length MUST EXACTLY EQUAL the "headers" array length.
+4. Output MUST be a valid JSON array containing exactly ${targetSlides.length} modified slide object(s), with "originalIndex" matching each target slide:
+
+[
+  {
+    "originalIndex": ${targetSlides[0].originalIndex},
+    "title": "${targetSlides[0].slide.title}",
+    "content": [
+      {"type": "bullet_list", "items": [{"text": "...", "bold": ["..."]}]},
+      {"type": "table", "headers": ["Clinical Metric", "Reference", "Pathological Significance"], "rows": [{"cells": ["Metric A", "Normal", "Indicates X"]}]}
+    ],
+    "summary": "Updated high-yield summary.",
+    "clinicalPearls": ["Pearl 1", "Pearl 2"],
+    "proactiveQuestions": ["Question 1", "Question 2"]
+  }
+]
 `;
 
         const text = await executeAiPrompt(apiKeyOrConfig, prompt);
-        return parseAiJson(text, input.slides);
+
+        type ModifiedSlideItem = Slide & { originalIndex?: number };
+        const parsedModified = parseAiJson<ModifiedSlideItem[]>(text, []);
+
+        if (!Array.isArray(parsedModified) || parsedModified.length === 0) {
+            console.warn('Failed to parse modified slides JSON, keeping original slides.');
+            return input.slides;
+        }
+
+        // Clone slides array and merge modified slides back into their exact original positions
+        const mergedSlides = [...input.slides];
+        parsedModified.forEach((modSlide, i) => {
+            const targetIndex =
+                typeof modSlide.originalIndex === 'number'
+                    ? modSlide.originalIndex
+                    : input.selectedIndices[i];
+            if (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex < mergedSlides.length) {
+                mergedSlides[targetIndex] = {
+                    title: modSlide.title || mergedSlides[targetIndex].title,
+                    content: modSlide.content || mergedSlides[targetIndex].content,
+                    summary: modSlide.summary || mergedSlides[targetIndex].summary,
+                    clinicalPearls: modSlide.clinicalPearls || mergedSlides[targetIndex].clinicalPearls,
+                    proactiveQuestions:
+                        modSlide.proactiveQuestions || mergedSlides[targetIndex].proactiveQuestions,
+                };
+            }
+        });
+
+        return mergedSlides;
     },
 };
